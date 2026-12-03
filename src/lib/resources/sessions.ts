@@ -1,3 +1,4 @@
+import type { HttpClient } from '../http.js';
 import type { EndCallResult, SessionTranscript } from '../types/index.js';
 
 /**

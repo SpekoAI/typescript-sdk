@@ -51,7 +51,7 @@ export class RouterCalls {
       new Blob([JSON.stringify(request)], { type: 'application/json' }),
       'request.json',
     );
-    form.append('audio', new Blob([audio as BlobPart], { type: 'audio/wav' }), 'audio.wav');
+    form.append('audio', new Blob([audio as Uint8Array<ArrayBuffer>], { type: 'audio/wav' }), 'audio.wav');
 
     const { body } = await this.http.postMultipart<TranscribeResult>(
       '/v1/stt/transcriptions',

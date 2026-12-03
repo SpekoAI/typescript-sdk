@@ -1847,6 +1847,14 @@ export type AgentToolSourceUpdate =
   | AgentToolSourceBuiltin
   | AgentToolSourceIntegration;
 
+/**
+ * Spoken hold-line behavior while a server-executed tool runs. `auto` (default)
+ * speaks one short, conversation-specific line only once the tool has run long,
+ * at most once per caller turn; `always` speaks up front for every call of the
+ * tool; `never` runs the tool silently. Lines never repeat within a call.
+ */
+export type ChatToolPreToolSpeech = 'auto' | 'always' | 'never';
+
 export interface AgentToolRow {
   id: string;
   agentId: string;
