@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Speko, SpekoApiError, SpekoConfigError, type CompleteStreamEvent } from '../src/index.js';
+import * as router from './fixtures/router.js';
 import { llmStream, routerError, sse } from './fixtures/router.js';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -336,5 +337,33 @@ describe('review round 2', () => {
     await speko().transcribe(wav, loose);
     const form = fetchMock.mock.calls[0]![1]?.body as FormData;
     expect(JSON.parse(await (form.get('request') as Blob).text())).toEqual({ language: 'en' });
+  });
+});
+
+describe('review round 3', () => {
+  it.each([
+    ['transcribe', (s: Speko) => s.transcribe(router.emptyWav(), { routing: null } as never)],
+    ['synthesize', (s: Speko) => s.synthesize('Hi', { audio: { encoding: 'pcm_s16le', sample_rate_hz: 24000, channels: 1 }, routing: null } as never)],
+    ['complete', (s: Speko) => s.complete({ ...params, routing: null } as never)],
+  ])('%s refuses null routing before any request', async (_name, call) => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(call(speko())).rejects.toBeInstanceOf(SpekoConfigError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a blank provider even with a provider/model model', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    const routing = { mode: 'explicit', provider: ' ', model: 'openai/gpt-5.2' } as never;
+    await expect(speko().complete({ ...params, routing })).rejects.toBeInstanceOf(SpekoConfigError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('releases the body lock when the iterator closes', async () => {
+    const response = new Response(sse(llmStream), { status: 200 });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(response));
+    await collect(speko().completeStream(params));
+    expect(response.body?.locked).toBe(false);
   });
 });

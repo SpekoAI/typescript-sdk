@@ -247,7 +247,14 @@ export class HttpClient {
       // Cancel the body, so a consumer that stops early (or a return at the
       // terminal event) closes the connection instead of leaving it running.
       // Not awaited: a cancel that never settles must not hold the iterator open.
-      reader?.cancel().catch(() => undefined);
+      if (reader) {
+        reader.cancel().catch(() => undefined);
+        try {
+          reader.releaseLock();
+        } catch {
+          // Already released.
+        }
+      }
       cleanup();
     }
   }

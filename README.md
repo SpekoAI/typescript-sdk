@@ -82,18 +82,20 @@ only for a new, separately decided purchase (for example after an order ends
 
 ```ts
 const [number] = await speko.phoneNumbers.searchAvailable({ country: 'US', areaCode: '415' });
-// One key per intended order. Save it with the order intent before the first
-// attempt, and read the saved key back when retrying after a timeout.
-const orderKey = savedIntent.idempotencyKey ?? (savedIntent.idempotencyKey = crypto.randomUUID());
-let order = await speko.phoneNumbers.create(
-  {
+// Save the order body and one key together before the first attempt. A retry
+// after a timeout sends the same saved body with the same key; a changed body
+// under that key is refused with 409 IDEMPOTENCY_KEY_CONFLICT.
+const saved = {
+  key: crypto.randomUUID(),
+  body: {
     e164: number.e164,
     agentId: 'agent_123',
     expectedSetupPriceMicroUsd: number.setupPriceMicroUsd,
     expectedMonthlyPriceMicroUsd: number.monthlyPriceMicroUsd,
   },
-  { idempotencyKey: orderKey },
-);
+};
+// ...store `saved` in your database here; on a retry, load it instead...
+let order = await speko.phoneNumbers.create(saved.body, { idempotencyKey: saved.key });
 while (order.status === 'pending') {
   await new Promise((r) => setTimeout(r, 2000));
   order = await speko.phoneNumbers.getOrder(order.id);

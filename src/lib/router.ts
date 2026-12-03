@@ -43,7 +43,7 @@ export class RouterCalls {
     }
     const { idempotencyKey, signal, routing, language } = options;
     const request: Record<string, unknown> = {};
-    if (routing) request['routing'] = routingWire(routing);
+    if (routing !== undefined) request['routing'] = routingWire(routing);
     if (language) request['language'] = language;
 
     const form = new FormData();
@@ -75,7 +75,7 @@ export class RouterCalls {
         channels: audio.channels,
       },
     };
-    if (routing) body['routing'] = routingWire(routing);
+    if (routing !== undefined) body['routing'] = routingWire(routing);
     if (voice) body['voice'] = voice;
     if (language) body['language'] = language;
     if (provider_options) body['options'] = { provider_options };
@@ -172,13 +172,22 @@ function nonBlank(value: unknown): value is string {
  * billed under a routing the caller did not mean.
  */
 export function routingWire(routing: Routing): Record<string, unknown> {
+  if (!isPlainObject(routing)) {
+    throw new SpekoConfigError(
+      `Speko: routing must be an object, got ${JSON.stringify(routing)}. Omit routing for the default.`,
+    );
+  }
   const loose = routing as { mode?: unknown; provider?: unknown; model?: unknown };
   if (loose.mode === 'explicit') {
     const model = loose.model;
     const slash = typeof model === 'string' ? model.indexOf('/') : -1;
     const combined =
       slash > 0 && nonBlank((model as string).slice(0, slash)) && nonBlank((model as string).slice(slash + 1));
-    if (!nonBlank(model) || (!nonBlank(loose.provider) && !combined)) {
+    // The router takes the provider from the model prefix only when the
+    // provider field is absent or empty; any other provider must be real.
+    const providerGiven = loose.provider !== undefined && loose.provider !== '';
+    const providerOk = providerGiven ? nonBlank(loose.provider) : combined;
+    if (!nonBlank(model) || !providerOk) {
       throw new SpekoConfigError(
         'Speko: explicit routing needs a provider and a model: { mode: "explicit", provider, model } or model "provider/model".',
       );
