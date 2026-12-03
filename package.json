@@ -1,6 +1,6 @@
 {
   "name": "@spekoai/sdk",
-  "version": "0.5.9",
+  "version": "1.0.0",
   "description": "Official TypeScript SDK for Speko: build AI phone agents, manage phone numbers, place calls, send SMS, and run speech-to-text, LLM and text-to-speech.",
   "license": "MIT",
   "author": "Speko",
@@ -37,12 +37,19 @@
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.publish.json",
+    "typecheck": "tsc -p tsconfig.lib.json --noEmit",
+    "typecheck:test": "tsc -p tsconfig.test.json",
+    "test": "vitest run"
+  },
   "files": [
     "dist",
     "src",
     "README.md",
     "LICENSE",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "MIGRATION.md"
   ],
   "exports": {
     "./package.json": "./package.json",
@@ -63,6 +70,7 @@
   },
   "devDependencies": {
     "@types/node": "^25",
-    "typescript": "~6.0.3"
+    "typescript": "~6.0.3",
+    "vitest": "^4"
   }
 }

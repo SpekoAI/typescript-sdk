@@ -1,20 +1,17 @@
 import type { HttpClient } from '../http.js';
 import type {
   BlindTransferParams,
-  CallDetail,
+  Call,
   CallEvent,
   CallListenCredentials,
   CallRecording,
   CallReport,
-  CallTransfer,
-  CallTransferResponse,
   CancelWarmTransferParams,
-  CompleteWarmTransferParams,
   EndCallResult,
-  FinalizeCallReportParams,
   FinalizeCallReportResult,
   SendCallMessageParams,
   SendCallMessageResult,
+  WarmTransfer,
   WarmTransferParams,
   WebJoinParams,
   WebJoinResult,
@@ -23,8 +20,12 @@ import type {
 export class Calls {
   constructor(private readonly http: HttpClient) {}
 
-  get(callId: string): Promise<CallDetail> {
-    return this.http.get<CallDetail>(`/v1/calls/${encodeURIComponent(callId)}`);
+  /**
+   * The telephony call and its legs. `callId` is the call's id or its
+   * session id. The transcript is `sessions.transcript(call.sessionId)`.
+   */
+  get(callId: string): Promise<Call> {
+    return this.http.get<Call>(`/v1/calls/${encodeURIComponent(callId)}`);
   }
 
   events(callId: string): Promise<{ events: CallEvent[] }> {
@@ -35,13 +36,14 @@ export class Calls {
     return this.http.get<CallReport>(`/v1/calls/${encodeURIComponent(callId)}/report`);
   }
 
-  finalizeReport(
-    callId: string,
-    params: FinalizeCallReportParams = {},
-  ): Promise<FinalizeCallReportResult> {
+  /**
+   * The report once the post-call job wrote it, or `{status: 'pending',
+   * available_at}` (HTTP 202) while it is due. It never writes the report sooner.
+   */
+  finalizeReport(callId: string): Promise<FinalizeCallReportResult> {
     return this.http.post<FinalizeCallReportResult>(
       `/v1/calls/${encodeURIComponent(callId)}/report/finalize`,
-      params,
+      {},
     );
   }
 
@@ -95,7 +97,8 @@ export class Calls {
   /**
    * End a live call now (kill switch): tears the room down, which hangs up
    * every leg. Resolves with `status: 'ending'` once teardown is requested,
-   * or `status: 'already_ended'` if the call was over.
+   * `status: 'already_ended'` if the call was over, or `status: 'ended'` when
+   * there was nothing to tear down.
    */
   end(callId: string): Promise<EndCallResult> {
     return this.http.post<EndCallResult>(`/v1/calls/${encodeURIComponent(callId)}/end`, {});
@@ -117,30 +120,23 @@ export class Calls {
     );
   }
 
-  blindTransfer(callId: string, params: BlindTransferParams): Promise<CallTransfer> {
-    return this.http.post<CallTransfer>(
-      `/v1/calls/${encodeURIComponent(callId)}/transfers/blind`,
-      params,
-    );
+  /** Transfer the caller to `to`. Resolves with the call after the transfer was admitted. */
+  blindTransfer(callId: string, params: BlindTransferParams): Promise<Call> {
+    return this.http.post<Call>(`/v1/calls/${encodeURIComponent(callId)}/transfers/blind`, params);
   }
 
-  warmTransfer(callId: string, params: WarmTransferParams): Promise<CallTransferResponse> {
-    return this.http.post<CallTransferResponse>(
+  /** Start a warm transfer: a consult leg is bridged to the caller once it answers. */
+  warmTransfer(callId: string, params: WarmTransferParams): Promise<WarmTransfer> {
+    return this.http.post<WarmTransfer>(
       `/v1/calls/${encodeURIComponent(callId)}/transfers/warm`,
       params,
     );
   }
 
-  completeWarmTransfer(
-    callId: string,
-    transferId: string,
-    params: CompleteWarmTransferParams = {},
-  ): Promise<CallTransfer> {
-    return this.http.post<CallTransfer>(
-      `/v1/calls/${encodeURIComponent(callId)}/transfers/${encodeURIComponent(
-        transferId,
-      )}/complete`,
-      params,
+  completeWarmTransfer(callId: string, transferId: string): Promise<WarmTransfer> {
+    return this.http.post<WarmTransfer>(
+      `/v1/calls/${encodeURIComponent(callId)}/transfers/${encodeURIComponent(transferId)}/complete`,
+      {},
     );
   }
 
@@ -148,8 +144,8 @@ export class Calls {
     callId: string,
     transferId: string,
     params: CancelWarmTransferParams = {},
-  ): Promise<CallTransferResponse> {
-    return this.http.post<CallTransferResponse>(
+  ): Promise<WarmTransfer> {
+    return this.http.post<WarmTransfer>(
       `/v1/calls/${encodeURIComponent(callId)}/transfers/${encodeURIComponent(transferId)}/cancel`,
       params,
     );

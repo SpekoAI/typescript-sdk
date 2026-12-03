@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Speko } from '../src/lib/client.js';
+import { whatsappConnection, whatsappDisconnect, whatsappNumber } from './fixtures/cell.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -23,14 +24,13 @@ function sent(fetchMock: ReturnType<typeof mockFetch>) {
   };
 }
 
-const speko = () => new Speko({ apiKey: 'sk_test', baseUrl: 'https://api.test' });
+const speko = () => new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test' });
 
 describe('speko.whatsapp', () => {
   it('connects with the REST body', async () => {
-    const fetchMock = mockFetch({ id: 'connection_1' }, 201);
-    await speko().whatsapp.connect({
+    const fetchMock = mockFetch(whatsappConnection, 201);
+    const connection = await speko().whatsapp.connect({
       accessToken: 'EAAG-token',
-      appSecret: 'app-secret',
       phoneNumberId: '123456789012345',
       agentId: null,
     });
@@ -39,16 +39,16 @@ describe('speko.whatsapp', () => {
       method: 'POST',
       body: {
         accessToken: 'EAAG-token',
-        appSecret: 'app-secret',
-        phoneNumberId: '123456789012345',
+          phoneNumberId: '123456789012345',
         agentId: null,
       },
     });
+    expect(connection).toEqual(whatsappConnection);
   });
 
   it('lists numbers', async () => {
-    const fetchMock = mockFetch({ data: [] });
-    expect(await speko().whatsapp.listNumbers()).toEqual({ data: [] });
+    const fetchMock = mockFetch({ data: [whatsappNumber] });
+    expect(await speko().whatsapp.listNumbers()).toEqual({ data: [whatsappNumber] });
     expect(sent(fetchMock)).toEqual({
       url: 'https://api.test/v1/whatsapp/numbers',
       method: 'GET',
@@ -57,7 +57,7 @@ describe('speko.whatsapp', () => {
   });
 
   it('sets the agent on a number', async () => {
-    const fetchMock = mockFetch({ id: 'number_1' });
+    const fetchMock = mockFetch(whatsappNumber);
     await speko().whatsapp.updateNumber('number_1', { agentId: 'agent_1' });
     expect(sent(fetchMock)).toEqual({
       url: 'https://api.test/v1/whatsapp/numbers/number_1',
@@ -67,11 +67,8 @@ describe('speko.whatsapp', () => {
   });
 
   it('disconnects a connection', async () => {
-    const fetchMock = mockFetch({ id: 'connection_1', revokedAt: '2026-11-17T12:00:00.000Z' });
-    expect(await speko().whatsapp.disconnect('connection_1')).toEqual({
-      id: 'connection_1',
-      revokedAt: '2026-11-17T12:00:00.000Z',
-    });
+    const fetchMock = mockFetch(whatsappDisconnect);
+    expect(await speko().whatsapp.disconnect('connection_1')).toEqual(whatsappDisconnect);
     expect(sent(fetchMock)).toEqual({
       url: 'https://api.test/v1/whatsapp/connections/connection_1',
       method: 'DELETE',

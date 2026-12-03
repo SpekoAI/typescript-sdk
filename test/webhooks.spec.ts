@@ -40,7 +40,7 @@ describe('speko.webhooks', () => {
       updatedAt: '2026-07-22T10:00:00.000Z',
     };
     const fetchMock = mockFetch(respond(endpoint));
-    const speko = new Speko({ apiKey: 'sk_test', baseUrl: 'https://api.test' });
+    const speko = new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test' });
 
     await expect(
       speko.webhooks.create({
@@ -69,7 +69,7 @@ describe('speko.webhooks', () => {
       respond({ id: 'delivery_1', attemptCount: 0, requestPayload: {}, attempts: [] }),
       respond({ delivered: true, httpStatus: 204, error: null }),
     );
-    const speko = new Speko({ apiKey: 'sk_test', baseUrl: 'https://api.test' });
+    const speko = new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test' });
 
     await speko.webhooks.deliveries.list({
       endpointId: '11111111-1111-4111-8111-111111111111',
@@ -93,7 +93,7 @@ describe('speko.webhooks', () => {
 
   it('accepts a 204 response when deleting an endpoint', async () => {
     const fetchMock = mockFetch(respond(null, 204));
-    const speko = new Speko({ apiKey: 'sk_test', baseUrl: 'https://api.test' });
+    const speko = new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test' });
 
     await expect(speko.webhooks.delete('endpoint_1')).resolves.toBeUndefined();
     expect(fetchMock.mock.calls[0]?.[0]).toBe('https://api.test/v1/webhooks/endpoint_1');

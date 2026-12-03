@@ -9,7 +9,7 @@ Guidance for AI coding agents working with `@spekoai/sdk`.
 ## Install
 
 ```bash
-npm install @spekoai/sdk
+npm install @spekoai/sdk@next
 ```
 
 ## Quickstart
@@ -17,17 +17,28 @@ npm install @spekoai/sdk
 ```ts
 import { Speko } from '@spekoai/sdk';
 
-const speko = new Speko({ apiKey: process.env.SPEKO_API_KEY });
-const { text } = await speko.transcribe(audioBuffer, { language: 'es-MX' });
-const speech = await speko.synthesize('Hello world', { language: 'en' });
-const { text: reply } = await speko.complete({ messages: [{ role: 'user', content: 'Hi!' }], intent: { language: 'en' } });
+// One sk_speko_ key; the API host for the platform, the router for speech and LLM.
+const speko = new Speko({
+  apiKey: process.env.SPEKO_API_KEY!,
+  baseUrl: process.env.SPEKO_API_URL,
+  routerUrl: process.env.SPEKO_ROUTER_URL,
+});
+const { text } = await speko.transcribe(wavBytes, { language: 'es-MX' });
+const speech = await speko.synthesize('Hello world', {
+  audio: { encoding: 'pcm_s16le', sample_rate_hz: 24000, channels: 1 },
+});
+const { output } = await speko.complete({
+  input: [{ type: 'message', role: 'user', content: [{ type: 'text', text: 'Hi!' }] }],
+  max_output_tokens: 256,
+});
 ```
 
-Streaming variants exist for all three: `transcribeStream`, `synthesizeStream`, `completeStream`.
+`completeStream` streams the LLM response. There are no default hosts: set both
+options or `SPEKO_API_URL` and `SPEKO_ROUTER_URL`. 0.x code: see `MIGRATION.md`.
 
 ## Auth
 
-Sign up at [platform.speko.dev](https://platform.speko.dev), mint a key at [platform.speko.dev/agents/keys](https://platform.speko.dev/agents/keys), and set `SPEKO_API_KEY`. New accounts get starter credit with no card required.
+Create an API key in the Speko dashboard and set `SPEKO_API_KEY`. Keys start with `sk_speko_`; the SDK refuses any other prefix. New accounts get starter credit with no card required.
 
 ## Agent resources
 
@@ -38,4 +49,4 @@ Sign up at [platform.speko.dev](https://platform.speko.dev), mint a key at [plat
 
 ## Repo notes
 
-This repository is a read-mostly mirror of `packages/sdk` in the SpekoAI platform monorepo. Issues and PRs are welcome here; merged changes are synced back upstream automatically.
+The 1.x line lives on the `next` branch, published under the npm dist-tag `next`; `main` still carries 0.x. Tests run on GitHub Actions (`.github/workflows/ci.yml`). Wire fixtures in `test/fixtures` are copied from the platform's schemas and the router's relayapi spec at the commits they name; `test/wire.spec.ts` checks the SDK against them.

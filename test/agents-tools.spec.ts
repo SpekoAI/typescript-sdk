@@ -17,6 +17,7 @@ const rows: AgentToolRow[] = [
     description: 'Echo the input back',
     parameters: { type: 'object', properties: { text: { type: 'string' } } },
     source: { kind: 'inline' },
+    preToolSpeech: 'auto',
     createdAt: ISO,
     updatedAt: ISO,
   },
@@ -33,6 +34,7 @@ const rows: AgentToolRow[] = [
       headers: { 'x-tenant': 'acme' },
       timeoutMs: 2000,
     },
+    preToolSpeech: 'auto',
     createdAt: ISO,
     updatedAt: ISO,
   },
@@ -43,6 +45,7 @@ const rows: AgentToolRow[] = [
     description: 'Search the knowledge base',
     parameters: { type: 'object', properties: { query: { type: 'string' } } },
     source: { kind: 'builtin', name: 'search_knowledge_base', config: { knowledgeBaseId: 'kb_1' } },
+    preToolSpeech: 'auto',
     createdAt: ISO,
     updatedAt: ISO,
   },
@@ -59,83 +62,25 @@ const rows: AgentToolRow[] = [
       actionKey: 'create_event',
       config: { calendarId: 'primary' },
     },
+    preToolSpeech: 'auto',
     createdAt: ISO,
     updatedAt: ISO,
   },
 ];
 
-describe('speko.agents.tools.listChatTools', () => {
-  it('converts every source kind into the ChatTool shape', async () => {
-    const fetchMock = mockFetch(jsonResponse(rows));
-
-    const speko = new Speko({ apiKey: 'sk_test', baseUrl: 'https://api.test' });
-    const tools = await speko.agents.tools.listChatTools('agent_1');
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      'https://api.test/v1/agents/agent_1/tools',
-      expect.objectContaining({
-        method: 'GET',
-        headers: expect.objectContaining({ Authorization: 'Bearer sk_test' }),
-      }),
-    );
-
-    expect(tools).toEqual([
-      {
-        name: 'echo',
-        description: 'Echo the input back',
-        parameters: { type: 'object', properties: { text: { type: 'string' } } },
-        executionMode: 'inline',
-        source: { kind: 'inline' },
-      },
-      {
-        name: 'lookup_order',
-        description: 'Look up an order by id',
-        parameters: { type: 'object', properties: { orderId: { type: 'string' } } },
-        executionMode: 'webhook',
-        source: {
-          kind: 'webhook',
-          url: 'https://hooks.example.com/lookup',
-          secretRef: 'webhook:agent_1:lookup_order',
-          headers: { 'x-tenant': 'acme' },
-          timeoutMs: 2000,
-        },
-      },
-      {
-        name: 'search',
-        description: 'Search the knowledge base',
-        parameters: { type: 'object', properties: { query: { type: 'string' } } },
-        executionMode: 'builtin',
-        source: {
-          kind: 'builtin',
-          name: 'search_knowledge_base',
-          config: { knowledgeBaseId: 'kb_1' },
-        },
-      },
-      {
-        name: 'create_event',
-        description: 'Create a calendar event',
-        parameters: { type: 'object', properties: { title: { type: 'string' } } },
-        executionMode: 'integration',
-        source: {
-          kind: 'integration',
-          installationId: '11111111-1111-4111-8111-111111111111',
-          appKey: 'google_calendar',
-          actionKey: 'create_event',
-          config: { calendarId: 'primary' },
-        },
-      },
-    ]);
-  });
-
+describe('speko client hosts', () => {
   it('uses baseURL as an alias for baseUrl', async () => {
     const fetchMock = mockFetch(jsonResponse(rows));
 
-    const speko = new Speko({ apiKey: 'sk_test', baseURL: 'https://alias.test' });
-    await speko.agents.tools.listChatTools('agent_1');
+    const speko = new Speko({ apiKey: 'sk_speko_test', baseURL: 'https://alias.test' });
+    await speko.agents.tools.list('agent_1');
 
     expect(fetchMock).toHaveBeenCalledWith(
       'https://alias.test/v1/agents/agent_1/tools',
-      expect.objectContaining({ method: 'GET' }),
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer sk_speko_test' }),
+      }),
     );
   });
 });
@@ -152,7 +97,7 @@ describe('speko.agents.tools AbortSignal', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const speko = new Speko({ apiKey: 'sk_test', baseUrl: 'https://api.test' });
+    const speko = new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test' });
     const controller = new AbortController();
     const promise = speko.agents.tools.list('agent_1', controller.signal);
 
@@ -181,7 +126,7 @@ describe('speko.agents.tools.update', () => {
     };
     const fetchMock = mockFetch(jsonResponse(updatedRow));
 
-    const speko = new Speko({ apiKey: 'sk_test', baseUrl: 'https://api.test' });
+    const speko = new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test' });
     // No `secret` field — allowed by AgentToolSourceWebhookUpdate; server keeps the stored secret.
     const params: AgentToolUpdateParams = {
       source: { kind: 'webhook', url: 'https://hooks.example.com/lookup-v2' },
@@ -203,7 +148,7 @@ describe('agent tool simulation setting', () => {
       simulation: { mode: 'mock', response: { question: 'What days can you start?' } },
     };
     const fetchMock = mockFetch(jsonResponse(created));
-    const speko = new Speko({ apiKey: 'sk_test', baseUrl: 'https://api.test' });
+    const speko = new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test' });
     const row = await speko.agents.tools.create('agent_1', {
       name: 'get_next_question',
       description: 'Fetch the next interview question',
@@ -223,7 +168,7 @@ describe('agent tool simulation setting', () => {
 
   it('sends null on update to return the tool to the default policy', async () => {
     const fetchMock = mockFetch(jsonResponse(rows[1]));
-    const speko = new Speko({ apiKey: 'sk_test', baseUrl: 'https://api.test' });
+    const speko = new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test' });
     await speko.agents.tools.update('agent_1', 't_webhook', { simulation: null });
     const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
     expect(JSON.parse(init.body as string)).toEqual({ simulation: null });

@@ -6,7 +6,7 @@ Speko is a voice agent platform for business phone calls: teams build, test, run
 
 | | |
 |---|---|
-| Install | `npm install @spekoai/sdk` |
+| Install | `npm install @spekoai/sdk@next` |
 | Docs | https://docs.speko.ai/sdk |
 | Site | https://speko.com |
 | Benchmarks | https://speko.com/benchmarks |
@@ -14,9 +14,9 @@ Speko is a voice agent platform for business phone calls: teams build, test, run
 ## Installation
 
 ```bash
-npm install @spekoai/sdk
+npm install @spekoai/sdk@next
 # or
-pnpm add @spekoai/sdk
+pnpm add @spekoai/sdk@next
 ```
 
 ## Quickstart
@@ -25,60 +25,84 @@ pnpm add @spekoai/sdk
 import { Speko } from '@spekoai/sdk';
 import { readFile } from 'node:fs/promises';
 
-const speko = new Speko({ apiKey: process.env.SPEKO_API_KEY });
-
-// Transcribe: best STT provider auto-routed for your language
-const audio = await readFile('./call.wav');
-const { text, provider, confidence } = await speko.transcribe(audio, {
-  language: 'es-MX',
-  region: 'us-east4', // optional: rank streaming providers in this region
+// One key, two hosts: the API host for the platform, the router for speech and LLM.
+// Both can come from SPEKO_API_URL and SPEKO_ROUTER_URL instead.
+const speko = new Speko({
+  apiKey: process.env.SPEKO_API_KEY!, // starts with sk_speko_
+  baseUrl: process.env.SPEKO_API_URL,
+  routerUrl: process.env.SPEKO_ROUTER_URL,
 });
 
-// Synthesize: best TTS provider auto-routed
+// Transcribe a PCM16 WAV clip
+const { text, route } = await speko.transcribe(await readFile('./call.wav'), { language: 'es-MX' });
+
+// Synthesize raw audio in the format you ask for
 const speech = await speko.synthesize('Hello world', {
+  audio: { encoding: 'pcm_s16le', sample_rate_hz: 24000, channels: 1 },
   language: 'en',
 });
 
-// Complete: best LLM provider auto-routed
-const { text: reply } = await speko.complete({
-  messages: [{ role: 'user', content: 'Hi!' }],
-  intent: { language: 'en' },
+// Complete, or stream with completeStream
+const { output } = await speko.complete({
+  input: [{ type: 'message', role: 'user', content: [{ type: 'text', text: 'Hi!' }] }],
+  max_output_tokens: 256,
 });
-
-// Streaming variants are also available:
-// speko.transcribeStream(...), speko.synthesizeStream(...), speko.completeStream(...)
 ```
 
-> The client accepts `baseURL` as an alias for `baseUrl`, e.g.
-> `new Speko({ apiKey, baseURL: process.env.SPEKO_BASE_URL })`. If both are set,
-> `baseUrl` wins.
+There are no default hosts. A call whose host is not set throws
+`SpekoConfigError` and sends nothing. `baseURL` is accepted as an alias for
+`baseUrl`. Upgrading from 0.x? See [MIGRATION.md](./MIGRATION.md).
 
-## Registered tools
+## Tool calling
 
-Tools registered against an agent (via `speko.agents.tools.create(...)` or the
-dashboard) can be loaded and handed straight to `complete()`.
-`listChatTools(agentId)` fetches the agent's tools and converts every source
-kind (`inline`, `webhook`, `builtin`, and `integration`) into the
-`ChatTool[]` shape `complete()` expects:
+Pass `tools` to `complete`. The model answers with `function_call` items; run
+the function and send the result back as a `function_result` item with the
+whole history:
 
 ```ts
-const speko = new Speko({
-  apiKey: process.env.SPEKO_API_KEY,
-  baseURL: process.env.SPEKO_BASE_URL,
-});
-
-// Fetch once, then pass straight to complete()
-const tools = await speko.agents.tools.listChatTools(agentId);
-
-const { text, toolCalls } = await speko.complete({
-  messages: [{ role: 'user', content: 'Book me a slot tomorrow at 3pm' }],
-  intent: { language: 'en' },
-  tools,
-});
+const tools = [{ name: 'book_slot', parameters: { type: 'object', properties: { time: { type: 'string' } } } }];
+const first = await speko.complete({ input, tools, max_output_tokens: 256 });
+for (const item of first.output) {
+  if (item.type === 'function_call') {
+    input.push(item, { type: 'function_result', call_id: item.call_id, result: await bookSlot(item.arguments) });
+  }
+}
+const second = await speko.complete({ input, tools, max_output_tokens: 256 });
 ```
 
-Webhook, builtin, and integration tools run server-side and are folded back into
-the response; inline tools come back to you as `toolCalls` to execute yourself.
+## Buying a phone number
+
+`phoneNumbers.create` places an order. Pass the prices from the search result:
+if the quote now exceeds them, the call is refused with HTTP 409 before any
+order exists (search again for a fresh quote). Pass an idempotency key minted
+once per intended order and stored with it: retrying with the same key and body
+after a timeout returns the same order instead of buying twice. Mint a new key
+only for a new, separately decided purchase (for example after an order ends
+`failed`):
+
+```ts
+const [number] = await speko.phoneNumbers.searchAvailable({ country: 'US', areaCode: '415' });
+// Save the order body and one key together before the first attempt. A retry
+// after a timeout sends the same saved body with the same key; a changed body
+// under that key is refused with 409 IDEMPOTENCY_KEY_CONFLICT.
+const saved = {
+  key: crypto.randomUUID(),
+  body: {
+    e164: number.e164,
+    agentId: 'agent_123',
+    expectedSetupPriceMicroUsd: number.setupPriceMicroUsd,
+    expectedMonthlyPriceMicroUsd: number.monthlyPriceMicroUsd,
+  },
+};
+// ...store `saved` in your database here; on a retry, load it instead...
+let order = await speko.phoneNumbers.create(saved.body, { idempotencyKey: saved.key });
+while (order.status === 'pending') {
+  await new Promise((r) => setTimeout(r, 2000));
+  order = await speko.phoneNumbers.getOrder(order.id);
+}
+```
+
+Prices are micro-USD strings: `'1000000'` is $1.
 
 ## Programmable voice (call control)
 
@@ -165,8 +189,9 @@ Two things differ from Telnyx and will bite if you assume otherwise:
 Errors carry stable codes on `SpekoApiError.code`, exported as
 `VOICE_ERROR_CODES` so you can branch without string-matching prose.
 
-> `speko.voice.dial(...)` is a different thing and is unchanged: it dials an
-> **AI agent** out over the same telephony gateway.
+> `speko.voice.dial(...)` is a different thing: it dials an **AI agent** out
+> over the same telephony gateway. In 1.0 it returns `{ sessionId, callId, ... }`
+> and its `intent` no longer takes `region` (see MIGRATION.md).
 
 ## Listen to a live call
 
@@ -186,24 +211,20 @@ seconds, and a call takes five listeners at most. See the
 ## WhatsApp calls through your own Meta app
 
 `speko.whatsapp.connect(...)` connects a WhatsApp Business number through your
-own Meta app, so an agent answers WhatsApp calls to it. Speko reads the number
-from Meta with the token, then stores the token and app secret encrypted. It
-never returns them.
+own Meta app, so an agent answers WhatsApp calls to it. Speko stores the token
+encrypted and never returns it.
 
 ```ts
-const { webhookUrl, verifyToken } = await speko.whatsapp.connect({
+const { id, number } = await speko.whatsapp.connect({
   accessToken: process.env.META_SYSTEM_USER_TOKEN!,
-  appSecret: process.env.META_APP_SECRET!,
   phoneNumberId: '123456789012345',
   agentId: 'agent_123',
 });
 ```
 
-Set `webhookUrl` and `verifyToken` on your Meta app's WhatsApp webhook and
-subscribe it to the `calls` field. `speko.whatsapp.listNumbers()` shows both
-again, `updateNumber(id, { agentId })` changes the agent, and
-`disconnect(connectionId)` deletes the stored secrets. See the
-[WhatsApp guide](https://docs.speko.ai/whatsapp).
+`speko.whatsapp.listNumbers()` lists the numbers, `updateNumber(id, { agentId })`
+changes the agent, and `disconnect(connectionId)` revokes the stored token. See
+the [WhatsApp guide](https://docs.speko.ai/whatsapp).
 
 ## Documentation
 

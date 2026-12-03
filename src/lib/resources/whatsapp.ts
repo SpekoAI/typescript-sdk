@@ -8,34 +8,32 @@ import type {
 } from '../types/index.js';
 
 /**
- * WhatsApp numbers connected through your own Meta app. Speko reads the number
- * from Meta with your token, stores the token and app secret encrypted, and
- * never returns either.
+ * WhatsApp numbers connected through your own Meta app. Calls reach the agent
+ * over SIP on a Speko SIP edge: no app secret or webhook is needed. Speko
+ * stores the token encrypted and never returns it.
  *
  * @example
  * ```ts
  * const connection = await speko.whatsapp.connect({
  *   accessToken: process.env.META_SYSTEM_USER_TOKEN!,
- *   appSecret: process.env.META_APP_SECRET!,
  *   phoneNumberId: '123456789012345',
  *   agentId: 'agent_123',
  * });
- * // Set these on your Meta app's WhatsApp webhook, subscribed to `calls`.
- * console.log(connection.webhookUrl, connection.verifyToken);
+ * console.log(connection.number.status); // 'staged' until the SIP edge holds it
  * ```
  */
 export class WhatsApp {
   constructor(private readonly http: HttpClient) {}
 
   /**
-   * Retrying with the same phone number ID, token, and app secret is safe: it
-   * returns the existing connection.
+   * Retrying with the same phone number ID and token is safe: it returns the
+   * live connection unchanged.
    */
   connect(params: WhatsAppConnectParams): Promise<WhatsAppConnection> {
     return this.http.post<WhatsAppConnection>('/v1/whatsapp/connections', params);
   }
 
-  /** The workspace's WhatsApp numbers, with each one's webhook settings and calling status. */
+  /** The workspace's WhatsApp numbers, with each one's status and calling status. */
   listNumbers(): Promise<{ data: WhatsAppNumber[] }> {
     return this.http.get<{ data: WhatsAppNumber[] }>('/v1/whatsapp/numbers');
   }
@@ -49,8 +47,9 @@ export class WhatsApp {
   }
 
   /**
-   * Deletes the stored token and app secret and removes the number. Connecting
-   * it again gives a new webhook URL and verify token.
+   * Turns SIP calling off at Meta, deletes the stored token and removes the
+   * number. While the SIP edge still holds the number this answers
+   * `WHATSAPP_NUMBER_ON_EDGE`: retry shortly.
    */
   disconnect(connectionId: string): Promise<WhatsAppDisconnectResult> {
     return this.http.delete<WhatsAppDisconnectResult>(

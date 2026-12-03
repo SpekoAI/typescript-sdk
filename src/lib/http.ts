@@ -1,9 +1,18 @@
-import { SpekoApiError, SpekoAuthError, SpekoRateLimitError } from './errors.js';
+import {
+  SpekoApiError,
+  SpekoAuthError,
+  SpekoConfigError,
+  SpekoRateLimitError,
+  type SpekoErrorDetails,
+} from './errors.js';
 
 export interface HttpClientOptions {
-  baseUrl: string;
+  /** The host's origin. Undefined when the client was built without it: every request then throws. */
+  baseUrl: string | undefined;
   apiKey: string;
   timeout: number;
+  /** How the caller sets this host, for the error when it is missing. */
+  missingHostMessage?: string;
 }
 
 interface RequestSignal {
@@ -16,16 +25,30 @@ interface RequestSignal {
   cleanup: () => void;
 }
 
-export const USER_AGENT = '@spekoai/sdk/0.5.9';
+export const USER_AGENT = '@spekoai/sdk/1.0.0';
 
+export interface SseFrame {
+  event: string;
+  id?: string;
+  data: unknown;
+}
+
+/**
+ * One host: the cell API (`baseUrl`) or the router (`routerUrl`). Both take
+ * the same `Authorization: Bearer sk_speko_…` key. Error bodies differ by
+ * host and both are parsed here: the cell sends `{error, code}`, the router
+ * `{error: {code, message, hint, retryable, request_id}}`.
+ */
 export class HttpClient {
-  private readonly baseUrl: string;
+  private readonly baseUrl: string | undefined;
+  private readonly missingHostMessage: string;
   private readonly authHeader: string;
   private readonly jsonHeaders: Record<string, string>;
   private readonly timeout: number;
 
   constructor(options: HttpClientOptions) {
-    this.baseUrl = options.baseUrl.replace(/\/$/, '');
+    this.baseUrl = options.baseUrl?.replace(/\/+$/, '');
+    this.missingHostMessage = options.missingHostMessage ?? 'Speko: no base URL is configured.';
     this.authHeader = `Bearer ${options.apiKey}`;
     this.jsonHeaders = {
       Authorization: this.authHeader,
@@ -35,6 +58,25 @@ export class HttpClient {
     this.timeout = options.timeout;
   }
 
+  private url(path: string): string {
+    if (!this.baseUrl) throw new SpekoConfigError(this.missingHostMessage);
+    // Only an absolute http(s) URL: a relative one would resolve against a
+    // browser page's origin and send the key there.
+    // The request is built from the parsed URL, never the raw string, so a
+    // malformed host cannot be re-read as relative by the fetch that sends it.
+    let parsed: URL | undefined;
+    try {
+      parsed = new URL(this.baseUrl);
+    } catch {
+      parsed = undefined;
+    }
+    const authority = /^https?:\/\/[^/?#]/i.test(this.baseUrl);
+    if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !parsed.host || !authority) {
+      throw new SpekoConfigError(`Speko: the host must be an absolute http(s) URL, got "${this.baseUrl}".`);
+    }
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}${path}`;
+  }
+
   async request<T>(
     method: string,
     path: string,
@@ -42,7 +84,7 @@ export class HttpClient {
     externalSignal?: AbortSignal,
     extraHeaders?: Record<string, string>,
   ): Promise<T> {
-    const url = `${this.baseUrl}${path}`;
+    const url = this.url(path);
     const { signal, cleanup } = this.buildSignal(externalSignal);
 
     try {
@@ -63,7 +105,6 @@ export class HttpClient {
       cleanup();
     }
   }
-
   async get<T>(path: string, externalSignal?: AbortSignal): Promise<T> {
     return this.request<T>('GET', path, undefined, externalSignal);
   }
@@ -90,30 +131,24 @@ export class HttpClient {
   }
 
   /**
-   * Send raw bytes as the request body and parse a JSON response.
-   * Used by `speko.transcribe()` to upload audio and receive a transcript.
+   * POST a multipart body and parse a JSON response. Used by
+   * `speko.transcribe()` for the router's `request` + `audio` parts.
    */
-  async requestRaw<T>(
-    method: string,
+  async postMultipart<T>(
     path: string,
-    bodyBytes: Uint8Array,
+    form: FormData,
     extraHeaders: Record<string, string>,
     externalSignal?: AbortSignal,
-  ): Promise<T> {
-    const url = `${this.baseUrl}${path}`;
+  ): Promise<{ body: T; headers: Record<string, string> }> {
+    const url = this.url(path);
     const { signal, cleanup } = this.buildSignal(externalSignal);
 
     try {
-      const headers: Record<string, string> = {
-        Authorization: this.authHeader,
-        'User-Agent': USER_AGENT,
-        ...extraHeaders,
-      };
-
+      // No Content-Type: fetch sets the multipart boundary itself.
       const response = await fetch(url, {
-        method,
-        headers,
-        body: bodyBytes as unknown as string,
+        method: 'POST',
+        headers: { Authorization: this.authHeader, 'User-Agent': USER_AGENT, ...extraHeaders },
+        body: form,
         signal,
       });
 
@@ -121,7 +156,7 @@ export class HttpClient {
         await this.handleError(response);
       }
 
-      return (await response.json()) as T;
+      return { body: (await response.json()) as T, headers: headerRecord(response.headers) };
     } finally {
       cleanup();
     }
@@ -129,22 +164,22 @@ export class HttpClient {
 
   /**
    * Send JSON and receive a binary response (e.g. synthesized audio).
-   * Returns the raw bytes plus the response headers so callers can read
-   * `Content-Type`, `X-Speko-Provider`, etc.
+   * Returns the raw bytes plus the response headers.
    */
   async requestBinary(
     method: string,
     path: string,
     body: unknown,
     externalSignal?: AbortSignal,
+    extraHeaders?: Record<string, string>,
   ): Promise<{ bytes: Uint8Array; headers: Record<string, string> }> {
-    const url = `${this.baseUrl}${path}`;
+    const url = this.url(path);
     const { signal, cleanup } = this.buildSignal(externalSignal);
 
     try {
       const response = await fetch(url, {
         method,
-        headers: this.jsonHeaders,
+        headers: { ...this.jsonHeaders, ...extraHeaders },
         body: body ? JSON.stringify(body) : undefined,
         signal,
       });
@@ -154,12 +189,7 @@ export class HttpClient {
       }
 
       const buffer = await response.arrayBuffer();
-      const headers: Record<string, string> = {};
-      response.headers.forEach((value, key) => {
-        headers[key] = value;
-      });
-
-      return { bytes: new Uint8Array(buffer), headers };
+      return { bytes: new Uint8Array(buffer), headers: headerRecord(response.headers) };
     } finally {
       cleanup();
     }
@@ -171,13 +201,10 @@ export class HttpClient {
     body: unknown,
     externalSignal?: AbortSignal,
     extraHeaders?: Record<string, string>,
-    /**
-     * Per-request override of the client timeout. Session observation can go
-     * quiet for longer than the default 30 s between events.
-     */
+    /** Per-request override of the client timeout. */
     timeoutMs?: number,
-  ): AsyncIterableIterator<{ event: string; id?: string; data: unknown }> {
-    const url = `${this.baseUrl}${path}`;
+  ): AsyncIterableIterator<SseFrame> {
+    const url = this.url(path);
     const { signal, arm, disarm, cleanup } = this.buildSignal(externalSignal, timeoutMs);
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 
@@ -214,153 +241,33 @@ export class HttpClient {
         }
       }
 
-      buffer += decoder.decode();
-      const events = drainSseEvents(buffer + '\n\n');
-      for (const event of events.items) {
-        yield event;
-      }
+      // A frame not closed by a blank line before EOF is incomplete (the
+      // connection dropped inside it). Per the SSE rules it is discarded.
     } finally {
-      reader?.releaseLock();
-      cleanup();
-    }
-  }
-
-  async requestRawSse(
-    method: string,
-    path: string,
-    bodyBytes: Uint8Array,
-    extraHeaders: Record<string, string>,
-    externalSignal?: AbortSignal,
-  ): Promise<AsyncIterableIterator<{ event: string; id?: string; data: unknown }>> {
-    const url = `${this.baseUrl}${path}`;
-    const idle = this.buildSignal(externalSignal);
-    const { signal, cleanup } = idle;
-
-    const response = await fetch(url, {
-      method,
-      headers: {
-        Authorization: this.authHeader,
-        'User-Agent': USER_AGENT,
-        ...extraHeaders,
-      },
-      body: bodyBytes as unknown as string,
-      signal,
-    });
-
-    if (!response.ok) {
-      cleanup();
-      await this.handleError(response);
-    }
-
-    if (!response.body) {
-      cleanup();
-      throw new SpekoApiError('Response body is empty', response.status, 'EMPTY_BODY');
-    }
-
-    return this.readSseBody(response.body, idle);
-  }
-
-  async requestBinaryStream(
-    method: string,
-    path: string,
-    body: unknown,
-    externalSignal?: AbortSignal,
-    extraHeaders?: Record<string, string>,
-  ): Promise<{ chunks: AsyncIterableIterator<Uint8Array>; headers: Record<string, string> }> {
-    const url = `${this.baseUrl}${path}`;
-    const idle = this.buildSignal(externalSignal);
-    const { signal, cleanup } = idle;
-
-    const response = await fetch(url, {
-      method,
-      headers: { ...this.jsonHeaders, ...extraHeaders },
-      body: body ? JSON.stringify(body) : undefined,
-      signal,
-    });
-
-    if (!response.ok) {
-      cleanup();
-      await this.handleError(response);
-    }
-
-    if (!response.body) {
-      cleanup();
-      throw new SpekoApiError('Response body is empty', response.status, 'EMPTY_BODY');
-    }
-
-    const headers: Record<string, string> = {};
-    response.headers.forEach((value, key) => {
-      headers[key] = value;
-    });
-
-    return {
-      headers,
-      chunks: this.readBinaryBody(response.body, idle),
-    };
-  }
-
-  private async *readSseBody(
-    body: ReadableStream<Uint8Array>,
-    { arm, disarm, cleanup }: RequestSignal,
-  ): AsyncIterableIterator<{ event: string; id?: string; data: unknown }> {
-    const reader = body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    try {
-      while (true) {
-        arm();
-        const { done, value } = await reader.read();
-        disarm();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const events = drainSseEvents(buffer);
-        buffer = events.remainder;
-        for (const event of events.items) {
-          yield event;
+      // Cancel the body, so a consumer that stops early (or a return at the
+      // terminal event) closes the connection instead of leaving it running.
+      // Not awaited: a cancel that never settles must not hold the iterator open.
+      if (reader) {
+        reader.cancel().catch(() => undefined);
+        try {
+          reader.releaseLock();
+        } catch {
+          // Already released.
         }
       }
-
-      buffer += decoder.decode();
-      const events = drainSseEvents(buffer + '\n\n');
-      for (const event of events.items) {
-        yield event;
-      }
-    } finally {
-      reader.releaseLock();
-      cleanup();
-    }
-  }
-
-  private async *readBinaryBody(
-    body: ReadableStream<Uint8Array>,
-    { arm, disarm, cleanup }: RequestSignal,
-  ): AsyncIterableIterator<Uint8Array> {
-    const reader = body.getReader();
-    try {
-      while (true) {
-        arm();
-        const { done, value } = await reader.read();
-        disarm();
-        if (done) break;
-        yield value;
-      }
-    } finally {
-      reader.releaseLock();
       cleanup();
     }
   }
 
   /**
    * Compose the internal timeout signal with an optional external signal so
-   * that callers can cancel in-flight requests (e.g. LiveKit Agents tearing
-   * down a session) while still enforcing the client's configured timeout.
+   * that callers can cancel in-flight requests while still enforcing the
+   * client's configured timeout.
    *
    * The timer starts armed and covers the wait for response headers. Buffered
    * calls keep it running through the body read. Streaming readers re-arm it
    * before each body read and disarm it while the consumer holds a chunk, so
-   * the timeout bounds the gap between chunks, not the stream length. This
-   * matches the per-read timeout of the Python SDK (httpx).
+   * the timeout bounds the gap between chunks, not the stream length.
    */
   private buildSignal(externalSignal?: AbortSignal, timeoutMs?: number): RequestSignal {
     const controller = new AbortController();
@@ -402,49 +309,104 @@ export class HttpClient {
 
   private async handleError(response: Response): Promise<never> {
     const text = await response.text();
-    let message: string;
-    let code: string;
-
-    try {
-      const json = JSON.parse(text) as { error?: string; code?: string };
-      message = json.error ?? text;
-      code = json.code ?? 'UNKNOWN';
-    } catch {
-      message = text || response.statusText;
-      code = 'UNKNOWN';
-    }
+    const { message, code, details } = parseErrorBody(text, response.statusText);
 
     if (response.status === 401) {
-      throw new SpekoAuthError(message);
+      throw new SpekoAuthError(message, code === 'UNKNOWN' ? 'AUTH_ERROR' : code, details);
     }
 
     if (response.status === 429) {
       const retryAfter = response.headers.get('Retry-After');
-      throw new SpekoRateLimitError(message, retryAfter ? parseInt(retryAfter, 10) : null);
+      const seconds = retryAfter ? parseInt(retryAfter, 10) : NaN;
+      throw new SpekoRateLimitError(
+        message,
+        Number.isFinite(seconds) ? seconds : null,
+        code === 'UNKNOWN' ? 'RATE_LIMITED' : code,
+        details,
+      );
     }
 
-    throw new SpekoApiError(message, response.status, code);
+    throw new SpekoApiError(message, response.status, code, details);
   }
 }
 
+/**
+ * Read either error body: the cell's `{error: string, code: string}` or the
+ * router's `{error: {code, message, hint?, retryable?, request_id?}}`.
+ */
+export function parseErrorBody(
+  text: string,
+  fallbackMessage: string,
+): { message: string; code: string; details: SpekoErrorDetails } {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return { message: text || fallbackMessage, code: 'UNKNOWN', details: {} };
+  }
+  return parseErrorJson(json, text || fallbackMessage);
+}
+
+export function parseErrorJson(
+  json: unknown,
+  fallbackMessage: string,
+): { message: string; code: string; details: SpekoErrorDetails } {
+  if (!json || typeof json !== 'object') {
+    return { message: fallbackMessage, code: 'UNKNOWN', details: {} };
+  }
+  const body = json as { error?: unknown; code?: unknown };
+  if (body.error && typeof body.error === 'object') {
+    const routerError = body.error as {
+      code?: unknown;
+      message?: unknown;
+      hint?: unknown;
+      retryable?: unknown;
+      request_id?: unknown;
+    };
+    const details: SpekoErrorDetails = {};
+    if (typeof routerError.hint === 'string') details.hint = routerError.hint;
+    if (typeof routerError.retryable === 'boolean') details.retryable = routerError.retryable;
+    if (typeof routerError.request_id === 'string') details.requestId = routerError.request_id;
+    return {
+      message: typeof routerError.message === 'string' ? routerError.message : fallbackMessage,
+      code: typeof routerError.code === 'string' ? routerError.code : 'UNKNOWN',
+      details,
+    };
+  }
+  return {
+    message: typeof body.error === 'string' ? body.error : fallbackMessage,
+    code: typeof body.code === 'string' ? body.code : 'UNKNOWN',
+    details: {},
+  };
+}
+
+function headerRecord(headers: Headers): Record<string, string> {
+  const record: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    record[key] = value;
+  });
+  return record;
+}
+
 function drainSseEvents(buffer: string): {
-  items: Array<{ event: string; id?: string; data: unknown }>;
+  items: SseFrame[];
   remainder: string;
 } {
-  const items: Array<{ event: string; id?: string; data: unknown }> = [];
+  const items: SseFrame[] = [];
   let cursor = 0;
+  const normalized = buffer.replace(/\r\n/g, '\n');
 
   while (true) {
-    const next = buffer.indexOf('\n\n', cursor);
+    const next = normalized.indexOf('\n\n', cursor);
     if (next === -1) break;
-    const block = buffer.slice(cursor, next);
+    const block = normalized.slice(cursor, next);
     cursor = next + 2;
     if (!block.trim()) continue;
 
     let event = 'message';
     let id: string | undefined;
     const dataLines: string[] = [];
-    for (const line of block.split(/\r?\n/)) {
+    for (const line of block.split('\n')) {
       if (line.startsWith('event:')) {
         event = line.slice('event:'.length).trim();
       } else if (line.startsWith('id:')) {
@@ -463,5 +425,5 @@ function drainSseEvents(buffer: string): {
     items.push({ event, ...(id ? { id } : {}), data });
   }
 
-  return { items, remainder: buffer.slice(cursor) };
+  return { items, remainder: normalized.slice(cursor) };
 }
