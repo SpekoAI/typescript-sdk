@@ -50,7 +50,7 @@ Field names follow the router's wire (snake_case). Every call sends an `Idempote
 | `calls.blindTransfer` returned a transfer | Returns the `Call` |
 | `warmTransfer`, `completeWarmTransfer(id, transferId, params)`, `cancelWarmTransfer` | Return `WarmTransfer` (camelCase). `completeWarmTransfer` takes no params. `participantIdentity` and `outboundTrunkId` are gone |
 | `callbacks.list({ sourceSessionId })` sent `source_session_id` | Sends `sourceSessionId`; rows are camelCase `ScheduledCallback` |
-| `voice.dial` returned `callControlId` | Returns `{ sessionId, callId, roomName, status, to, from }`. `intent.region` is gone: remove it, the cell refuses the extra key |
+| `voice.dial` returned `callControlId` | Returns `{ sessionId, callId, roomName, status, to, from }`. `calls.end` takes the `sessionId`; the telephony `callId` answers 404 there. `intent.region` is gone: remove it, the cell refuses the extra key |
 | `voice.dial({ runMode: 's2s' })` was refused | Works. The call is refused with `REALTIME_UNAVAILABLE` while no worker runs realtime, `HANDOFF_UNAVAILABLE` with `handoff`, `CALL_BEHAVIOR_UNSUPPORTED` with answering-machine settings it cannot honour, and `FISH_LIVE3_PHONE_UNSUPPORTED` on a Fish Live 3 agent. A call lasts at most 3,600 s |
 | `phoneNumbers.list/get/update` | The new number row: no `source`, SIP or SMS fields; `setupStatus`, `monthlyPriceMicroUsd`, nullable `nextChargeAt` |
 | `phoneNumbers.searchAvailable` | `{ e164, country, locality, region, setupPriceMicroUsd, monthlyPriceMicroUsd, aboveStandardPrice, warm }`. Prices are micro-USD **strings** (`'1000000'` is $1). Adds `contains` |
