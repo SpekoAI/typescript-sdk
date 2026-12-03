@@ -16,7 +16,7 @@ afterEach(() => {
 describe('sessions.end', () => {
   it('POSTs the calls end route with the session id and returns the result', async () => {
     const urls: string[] = [];
-    const fetchMock = vi.fn(async (url: string | URL) => {
+    const fetchMock = vi.fn(async (url: string | URL, _init?: RequestInit) => {
       urls.push(String(url));
       return new Response(JSON.stringify(sessionEnd), {
         status: 202,
