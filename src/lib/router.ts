@@ -203,7 +203,7 @@ export function routingWire(routing: Routing): Record<string, unknown> {
       `Speko: routing mode must be "auto" or "explicit", got ${JSON.stringify(loose.mode)}. Omit routing for the default.`,
     );
   }
-  const auto = routing as AutoRouting;
+  const auto = routing as unknown as AutoRouting;
   return {
     mode: 'auto',
     ...(auto.objective !== undefined && { objective: auto.objective }),
