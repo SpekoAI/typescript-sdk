@@ -101,7 +101,7 @@ export class RouterCalls {
   }
 
   /** `POST /v1/llm/responses` as one JSON body. */
-  complete(params: CompleteParams): Promise<CompleteResult> {
+  async complete(params: CompleteParams): Promise<CompleteResult> {
     const { idempotencyKey, signal } = params;
     return this.http.post<CompleteResult>(
       '/v1/llm/responses',
