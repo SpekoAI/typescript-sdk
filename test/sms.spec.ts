@@ -20,7 +20,7 @@ function mockFetch(...responses: Response[]) {
 describe('speko.sms', () => {
   it('sends with a separate Idempotency-Key and snake_case JSON', async () => {
     const fetchMock = mockFetch(respond({ id: 'message_1', status: 'queued' }, 202));
-    const speko = new Speko({ apiKey: 'sk_test', baseUrl: 'https://api.test' });
+    const speko = new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test' });
 
     await speko.sms.messages.send({
       from_phone_number_id: 'number_1',
@@ -51,7 +51,7 @@ describe('speko.sms', () => {
       respond({ data: [], next_cursor: null }),
       respond({ retention_days: 365 }),
     );
-    const speko = new Speko({ apiKey: 'sk_test', baseUrl: 'https://api.test' });
+    const speko = new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test' });
 
     await speko.sms.batches.create({
       from_phone_number_id: 'number_1',

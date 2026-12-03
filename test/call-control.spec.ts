@@ -70,7 +70,7 @@ const credentials: CallJoinCredentials = {
 const dialResult: CallControlDialResult = { call, join: credentials };
 
 function client(): Speko {
-  return new Speko({ apiKey: 'sk_test', brokerId: 'broker_1', baseUrl: 'https://api.test' });
+  return new Speko({ apiKey: 'sk_speko_test', brokerId: 'broker_1', baseUrl: 'https://api.test' });
 }
 
 describe('speko.callControl calls', () => {
@@ -89,7 +89,7 @@ describe('speko.callControl calls', () => {
       'https://api.test/v1/voice/calls',
       expect.objectContaining({
         method: 'POST',
-        headers: expect.objectContaining({ Authorization: 'Bearer sk_test' }),
+        headers: expect.objectContaining({ Authorization: 'Bearer sk_speko_test' }),
       }),
     );
     const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
@@ -295,7 +295,7 @@ describe('speko.callControl presence', () => {
   });
 
   it('fails locally when a broker-scoped method is used without brokerId', async () => {
-    const speko = new Speko({ apiKey: 'sk_test', baseUrl: 'https://api.test' });
+    const speko = new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test' });
 
     expect(() => speko.callControl.heartbeat()).toThrow(/brokerId is required/);
   });

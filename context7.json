@@ -3,10 +3,16 @@
   "projectTitle": "Speko TypeScript SDK",
   "description": "Official TypeScript SDK for Speko: build AI phone agents, manage phone numbers, place calls, send SMS, and run speech-to-text, LLM and text-to-speech.",
   "folders": [],
-  "excludeFolders": ["dist", "node_modules", "tests"],
-  "excludeFiles": ["CHANGELOG.md"],
+  "excludeFolders": [
+    "dist",
+    "node_modules",
+    "tests"
+  ],
+  "excludeFiles": [
+    "CHANGELOG.md"
+  ],
   "rules": [
-    "Initialize with new Speko({ apiKey: process.env.SPEKO_API_KEY })",
+    "Initialize with new Speko({ apiKey, baseUrl, routerUrl }), or set SPEKO_API_URL and SPEKO_ROUTER_URL; the key starts with sk_speko_",
     "Speko routes each request across multiple voice providers; express constraints (latency, cost, language) instead of hardcoding a single provider",
     "Full documentation lives at https://docs.speko.ai/sdk"
   ]

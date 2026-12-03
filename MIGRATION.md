@@ -1,0 +1,61 @@
+# Migrating from 0.x to 1.0
+
+1.0 is the SDK for the new Speko platform. It talks to two hosts with one key:
+
+- the **API host** (`baseUrl`, or `SPEKO_API_URL`) for agents, calls, numbers, SMS, WhatsApp, webhooks and the rest of the platform;
+- the **router** (`routerUrl`, or `SPEKO_ROUTER_URL`) for `transcribe`, `synthesize`, `complete` and `completeStream`.
+
+1.0 is published under the `next` dist-tag: `npm install @spekoai/sdk@next`.
+
+## Client
+
+| 0.x | 1.0 |
+|---|---|
+| `new Speko({ apiKey })` used a built-in host | Set both hosts: `new Speko({ apiKey, baseUrl, routerUrl })`, or `SPEKO_API_URL` and `SPEKO_ROUTER_URL`. There are no defaults. A call that needs a missing host throws `SpekoConfigError` naming the option and the variable, and sends nothing |
+| Any API key string | The key must start with `sk_speko_`. Another prefix throws `SpekoConfigError` in the constructor. Create a new key in the dashboard |
+| Errors `{error, code}` only | `SpekoApiError` also reads the router's `{error: {code, message, hint, retryable, request_id}}`. Router codes are lower case (`insufficient_credit`) and `hint`, `retryable`, `requestId` are set when the router sends them |
+
+The same key goes to both hosts. Nothing is sent to a host you did not set.
+
+## Speech and LLM (router)
+
+Field names follow the router's wire (snake_case). Every call sends an `Idempotency-Key`; pass `idempotencyKey` to make a retry of the same request safe.
+
+| 0.x | 1.0 |
+|---|---|
+| `transcribe(audio, { language, optimizeFor, region, ... })` took any container | `transcribe(wav, { language, routing, diarization, keywords, word_timestamps, translation, provider_options })`. Audio must be a PCM16 WAV (RIFF/WAVE), at most 7,200 s and 64 MiB; other input throws `SpekoConfigError` before upload. Result: `{ text, segments, words, translation, route, usage }` |
+| `transcribeStream(...)` | Removed. Use `transcribe` on the clip |
+| `synthesize(text, { language })` returned the provider's native format | `synthesize(text, { audio: { encoding, sample_rate_hz, channels }, voice, language, routing, provider_options })`. `audio` is required and the router returns raw audio in exactly that format. Result: `{ audio, contentType, provider, model, region, requestId, attemptId, characters }` |
+| `synthesizeStream(...)` | Removed. Use `synthesize` |
+| `complete({ messages, intent, tools })` | `complete({ input, max_output_tokens, routing, tools, response_format, temperature, top_p })`. `input` items are `{ type: 'message', role, content: [{ type: 'text', text }] }`, `function_call` and `function_result`. `max_output_tokens` is required. Result: `{ id, route, output, stop_reason, usage }` |
+| `completeStream(...)` yielded legacy events | Yields the router's events with `type`: `response.created`, `response.item.added`, `response.text.delta`, `response.function_call_arguments.delta`, `response.item.completed`, `response.completed`. An `error` event throws `SpekoApiError`; a stream that closes without `response.completed` throws `STREAM_TRUNCATED` |
+| `intent`, `optimizeFor`, `region`, `constraints` | `routing: { mode: 'auto' \| 'explicit', objective, allow_providers, deny_providers, provider, model }` |
+
+## Removed
+
+| 0.x | Replacement |
+|---|---|
+| `realtime.connect(...)` | None in the SDK. For a browser voice session, create an s2s session (`POST /v1/sessions` with `mode: 's2s'`) on your backend and join it with `VoiceConversation` from `@spekoai/client` |
+| `sessions.stream(sessionId)` | Subscribe to webhooks (`speko.webhooks`) for live events, then read `sessions.transcript(sessionId)` when the call ends |
+| `agents.tools.listChatTools`, `toChatTool` | Pass `FunctionTool[]` (`{ name, description, parameters }`) to `complete`; read an agent's tools with `agents.tools.list` |
+
+## Platform resources (API host)
+
+| 0.x | 1.0 |
+|---|---|
+| `calls.get(id)` returned the call with transcript and cost | Returns `Call`: `{ id, sessionId, direction, agentId, status, createdAt, endedAt, legs }`. Read the transcript with `sessions.transcript(call.sessionId)`, the report with `calls.report(id)`, the recording with `calls.recording(id)` |
+| `calls.events(id)` | Each event is `{ legId, source, type, occurredAt, applied }` |
+| `calls.report(id)` | Snake-case report with `call_id`, `outcome_label`, `criteria_results`; no cost or contact fields |
+| `calls.finalizeReport(id, params)` | `finalizeReport(id)`: the report, or `{ session_id, status: 'pending', available_at }` while it is built |
+| `calls.blindTransfer` returned a transfer | Returns the `Call` |
+| `warmTransfer`, `completeWarmTransfer(id, transferId, params)`, `cancelWarmTransfer` | Return `WarmTransfer` (camelCase). `completeWarmTransfer` takes no params. `participantIdentity` and `outboundTrunkId` are gone |
+| `callbacks.list({ sourceSessionId })` sent `source_session_id` | Sends `sourceSessionId`; rows are camelCase `ScheduledCallback` |
+| `voice.dial` returned `callControlId` | Returns `{ sessionId, callId, roomName, status, to, from }` |
+| `voice.dial({ runMode: 's2s' })` was refused | Works. The call is refused with `REALTIME_UNAVAILABLE` while no worker runs realtime, `HANDOFF_UNAVAILABLE` with `handoff`, `CALL_BEHAVIOR_UNSUPPORTED` with answering-machine settings it cannot honour, and `FISH_LIVE3_PHONE_UNSUPPORTED` on a Fish Live 3 agent. A call lasts at most 3,600 s |
+| `phoneNumbers.list/get/update` | The new number row: no `source`, SIP or SMS fields; `setupStatus`, `monthlyPriceMicroUsd`, nullable `nextChargeAt` |
+| `phoneNumbers.searchAvailable` | `{ e164, country, locality, region, setupPriceMicroUsd, monthlyPriceMicroUsd, aboveStandardPrice, warm }`. Prices are micro-USD **strings** (`'1000000'` is $1). Adds `contains` |
+| `phoneNumbers.create(params)` returned the number | Returns a `PhoneNumberOrder` (`pending`, `completed` or `failed`). Pass `expectedSetupPriceMicroUsd` and `expectedMonthlyPriceMicroUsd` from the search result so the order fails instead of charging a changed price, and `{ idempotencyKey }` so a retry cannot buy twice. Follow a pending order with `getOrder(id)`; `listOrders()` lists them |
+| `phoneNumbers.importSipTrunk` | `importNumber({ e164, agentId })` returns a `PbxNumber` |
+| `phoneNumbers.getKyb` | No `prefill`; adds `submissionMode`, `complianceHold`, `declarationPrefill` |
+| `usage.get` | No `minutesCost`, `addOnCost`, `minutesBilledSeconds` or `chargeKind` |
+| `whatsapp.connect({ accessToken, appSecret, phoneNumberId, agentId })` returned the webhook URL | `connect({ accessToken, phoneNumberId, agentId })` returns `{ id, number }`; there is no webhook to set. `disconnect` returns `{ id, revokedAt }` |

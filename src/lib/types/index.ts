@@ -7,14 +7,24 @@ import type {
 
 /** Options for creating a Speko client. */
 export interface SpekoClientOptions {
-  /** API key for authentication. */
+  /** API key. Must start with `sk_speko_`. */
   apiKey: string;
   /** Org-defined broker identity used by human-calling methods. */
   brokerId?: string;
-  /** Base URL of the Speko API. Defaults to https://api.speko.dev */
+  /**
+   * Your organization's API host, e.g. `https://api.eu.speko.com`. Falls back
+   * to `SPEKO_API_URL`. No default: platform calls throw a
+   * `SpekoConfigError` without it.
+   */
   baseUrl?: string;
   /** Alias for {@link SpekoClientOptions.baseUrl}. If both are set, `baseUrl` wins. */
   baseURL?: string;
+  /**
+   * The router host that runs `transcribe`, `synthesize` and `complete`.
+   * Falls back to `SPEKO_ROUTER_URL`. No default: those calls throw a
+   * `SpekoConfigError` without it.
+   */
+  routerUrl?: string;
   /**
    * Idle timeout in milliseconds. Defaults to 30000. It limits the wait for
    * the response headers and each wait for the next chunk of a streamed body.
@@ -27,25 +37,11 @@ export interface SpekoClientOptions {
 /** BYOK = customer key, no Speko charge. MANAGED = platform key, billed. */
 export type KeySource = 'BYOK' | 'MANAGED';
 
-/**
- * How a usage line bills: the per-minute call rate, an add-on charged on top of
- * it (telephony, speech-to-speech backend tokens, phone numbers), covered by
- * the minute, absorbed by Speko (post-call summaries), or run on your own key.
- */
-export type ChargeKind = 'minutes' | 'add_on' | 'included' | 'free' | 'byok';
-
 /** Usage record for a workspace. */
 export interface UsageSummary {
   totalSessions: number;
   totalMinutes: number;
-  /** `minutesCost + addOnCost`. */
   totalCost: number;
-  /** Cost of the per-minute call rate. */
-  minutesCost?: number;
-  /** Exact call seconds charged at the per-minute rate. */
-  minutesBilledSeconds?: number;
-  /** Cost of everything charged on top of the minute. */
-  addOnCost?: number;
   breakdown: UsageByProvider[];
   balanceUsd: number;
   currency: 'USD';
@@ -53,11 +49,8 @@ export interface UsageSummary {
 
 export interface UsageByProvider {
   provider: string;
-  /** @deprecated Never sent by the API; read `metric`. */
-  type?: 'stt' | 'llm' | 'tts';
   metric: string;
   keySource: KeySource;
-  chargeKind?: ChargeKind;
   quantity: number;
   cost: number;
 }
@@ -133,140 +126,6 @@ export interface PipelineConstraints {
   };
 }
 
-// --- Transcribe -------------------------------------------------------------
-
-export interface TranscribeOptions extends RoutingIntent {
-  /**
-   * Optional voice/session identifier forwarded as `x-session-id` for usage
-   * attribution. The value is carried out-of-band so request bodies and STT
-   * provider options stay provider-shaped.
-   */
-  sessionId?: string;
-  /** MIME type of the audio body. Defaults to "audio/wav". */
-  contentType?: string;
-  constraints?: PipelineConstraints;
-  /**
-   * Domain keywords to bias the STT toward. Forwarded to whichever provider
-   * the router picks: Deepgram → `keywords`, AssemblyAI → `keyterms_prompt`
-   * (or `word_boost` on legacy models), OpenAI Whisper → comma-joined prompt,
-   * ElevenLabs Scribe → `biased_keywords`. Casing matters for proper nouns.
-   */
-  keywords?: readonly string[];
-  /** Provider-facing STT overrides. Routing continues to use the inherited language. */
-  sttOptions?: { language?: string };
-}
-
-/**
- * A non-fatal condition the server attached to a completed transcript.
- *
- * Kinds today: `words_truncated` (the word list was cut to its cap),
- * `param_dropped` (a provider option was not forwarded; `provider`, `model`,
- * `param` and `reason` say which and why) and `transcript_truncated` (the
- * provider returned real text but stopped before the end of the audio, so
- * speech after the cut is missing). The server sends `transcript_truncated`
- * on every request where it applies; the other kinds ride only responses to
- * requests that used provider-param fields in `sttOptions`, because legacy
- * responses stay byte-for-byte unchanged. `kind` stays an open string so a
- * kind added by a newer server still type-checks here.
- */
-export interface TranscribeWarning {
-  kind: string;
-  provider?: string;
-  model?: string;
-  param?: string;
-  reason?: string;
-  /** A readable sentence the server attaches to some kinds, such as `param_dropped`. */
-  message?: string;
-}
-
-export interface TranscribeResult {
-  text: string;
-  provider: string;
-  model: string;
-  confidence: number | null;
-  failoverCount: number;
-  scoresRunId: string | null;
-  /**
-   * Present only when the server attached at least one warning. Check for
-   * `transcript_truncated` before treating `text` as the whole recording.
-   */
-  warnings?: TranscribeWarning[];
-}
-
-export type TranscribeStreamEvent =
-  | {
-      type: 'meta';
-      provider: string;
-      model: string;
-      failoverCount: number;
-      scoresRunId: string | null;
-    }
-  | {
-      type: 'transcript';
-      text: string;
-      isFinal: boolean;
-      confidence: number;
-    }
-  | (TranscribeResult & { type: 'done' })
-  | { type: 'error'; error: string; code: string };
-
-// --- Synthesize -------------------------------------------------------------
-
-export interface SynthesizeOptions extends RoutingIntent {
-  /**
-   * Optional voice/session identifier forwarded as `x-session-id` for usage
-   * attribution. The value is carried out-of-band so request bodies and TTS
-   * provider options stay provider-shaped.
-   */
-  sessionId?: string;
-  /** Optional voice override. Otherwise the SDK uses each provider's default. */
-  voice?: string;
-  /**
-   * Optional upstream model name to use for synthesis (e.g.
-   * `eleven_multilingual_v2`, `sonic-3.6`, `gpt-4o-mini-tts`,
-   * `qwen3-tts-flash`). When omitted, the router picks the best-ranked
-   * model for the chosen provider. When set, applies to the primary
-   * candidate only — failover candidates still use the selector's model
-   * so a model intended for provider A isn't sent to provider B.
-   */
-  model?: string;
-  speed?: number;
-  /**
-   * Free-text speaking-style instruction (tone, pace, emotion) forwarded to the
-   * TTS model. Only instruction-capable models honor it (OpenAI
-   * `gpt-4o-mini-tts`, Gemini TTS); the router drops it for any other
-   * resolved model, so it's safe to always pass.
-   */
-  instructions?: string;
-  /**
-   * Normalize the text into spoken form before TTS — strip markdown/URLs, spell
-   * out numbers/currency/abbreviations. A deterministic safety net beneath the
-   * voice directive. The voice pipeline sets this; direct TTS callers default
-   * off and get literal text.
-   */
-  spokenForm?: boolean;
-  constraints?: PipelineConstraints;
-}
-
-export interface SynthesizeResult {
-  /** Raw audio bytes. Format depends on the chosen provider — see `contentType`. */
-  audio: Uint8Array;
-  /** MIME type of the audio (e.g. "audio/mpeg" for ElevenLabs, "audio/pcm;rate=24000" for Cartesia). */
-  contentType: string;
-  provider: string;
-  model: string;
-  failoverCount: number;
-  scoresRunId: string | null;
-}
-
-export interface SynthesizeStreamResult extends AsyncIterable<Uint8Array> {
-  contentType: string;
-  provider: string;
-  model: string;
-  failoverCount: number;
-  scoresRunId: string | null;
-}
-
 // --- Voices (TTS catalog) ---------------------------------------------------
 
 export interface VoiceCatalogEntry {
@@ -309,292 +168,6 @@ export interface VoicesListParams {
   provider?: string;
 }
 
-// --- Complete (LLM) ---------------------------------------------------------
-
-/**
- * One LLM-emitted tool invocation. `args` is a JSON-encoded string (LLMs may
- * stream partial JSON; the proxy guarantees a complete, parseable string).
- */
-export interface ChatToolCall {
-  id: string;
-  name: string;
-  args: string;
-}
-
-export interface ChatMessage {
-  role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string;
-  /** Present on `role: 'assistant'` when the model invoked one or more tools. */
-  toolCalls?: ChatToolCall[];
-  /** Required on `role: 'tool'` — pairs with the `id` from a prior assistant `toolCalls[]`. */
-  toolCallId?: string;
-  /**
-   * Present on `role: 'tool'` when the customer's tool execute() threw or
-   * returned an error. The proxy translates to provider-native error signals
-   * (Anthropic `is_error: true`, OpenAI prefixed content) so the LLM sees the
-   * failure instead of treating the error message as a normal tool result.
-   */
-  isError?: boolean;
-}
-
-/**
- * Where the tool runs. `inline` (default) preserves the v0.3 behavior —
- * the SDK / customer worker executes the tool. `webhook` opts into
- * Speko's server-side execution: the proxy POSTs a Standard-Webhooks-
- * signed request to your URL, folds the result back into the next
- * provider turn, and only returns to you when the model emits final
- * text or hands back an inline tool call. `builtin` runs Speko-managed
- * primitives (e.g. `search_knowledge_base`, `transfer_call`, `end_call`).
- * `integration` runs an
- * org-installed Speko app action such as Google Calendar or Slack.
- */
-export type ChatToolExecutionMode = 'inline' | 'webhook' | 'builtin' | 'integration';
-
-/**
- * Spoken hold-line behavior while a server-executed tool runs. `auto` (default)
- * speaks one short, conversation-specific line only once the tool has run long
- * (the worker fires it after ~1 s; the gateway predicts from recent durations),
- * at most once per caller turn; `always` speaks up front for every call of the
- * tool; `never` runs the tool silently. Lines never repeat within a call.
- */
-export type ChatToolPreToolSpeech = 'auto' | 'always' | 'never';
-
-/**
- * Source-of-execution config. Required when `executionMode` is
- * `webhook`, `builtin`, or `integration`. Mirrors the SpekoTool `source` shape inside
- * `@spekoai/tool-execution`.
- */
-export type ChatToolSource =
-  | { kind: 'inline' }
-  | {
-      kind: 'webhook';
-      url: string;
-      /** Pointer into Speko's secrets store. Created via `POST /v1/agents/:id/tools` (which encrypts and stores the raw secret). */
-      secretRef: string;
-      headers?: Record<string, string>;
-      /**
-       * Outbound auth headers whose values are secret-referenced (resolved and
-       * injected by Speko at call time). The raw credential never leaves the
-       * server — only the `secretRef` pointer is exposed.
-       */
-      authHeaders?: Array<{ name: string; secretRef: string }>;
-      timeoutMs?: number;
-      /** `async` returns `asyncAck` immediately while Speko dispatches the webhook in the background. */
-      responseMode?: 'sync' | 'async';
-      /** LLM-facing acknowledgement used when `responseMode` is `async`. */
-      asyncAck?: string;
-    }
-  | { kind: 'builtin'; name: string; config?: unknown }
-  | {
-      kind: 'integration';
-      installationId: string;
-      appKey: string;
-      actionKey: string;
-      config?: unknown;
-    };
-
-/**
- * Tool definition exposed to the LLM. `parameters` is a JSON Schema (draft-7)
- * object — typically generated from a Zod schema via
- * `llm.toJsonSchema()` from `@livekit/agents`.
- *
- * `executionMode` and `source` are optional and back-compat: omitting
- * both preserves the v0.3 inline behavior. Set `executionMode: 'webhook'`
- * with a matching `source: { kind: 'webhook', ... }` or
- * `source: { kind: 'integration', ... }` to opt into server-managed execution.
- */
-export interface ChatTool {
-  name: string;
-  description: string;
-  parameters: Record<string, unknown>;
-  executionMode?: ChatToolExecutionMode;
-  source?: ChatToolSource;
-  /** Spoken lead-in behavior before this tool executes. Defaults to `auto` for registered tools. */
-  preToolSpeech?: ChatToolPreToolSpeech;
-}
-
-/** Mirrors LiveKit's `ToolChoice` for parity with the agents framework. */
-export type ChatToolChoice =
-  | 'auto'
-  | 'none'
-  | 'required'
-  | { type: 'function'; function: { name: string } };
-
-export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
-
-export interface CompleteParams {
-  messages: ChatMessage[];
-  intent: RoutingIntent;
-  /**
-   * Optional voice/session identifier forwarded as `x-session-id` for
-   * server-executed tools. The value is intentionally carried out-of-band
-   * so `/v1/complete` request bodies stay provider-shaped.
-   */
-  sessionId?: string;
-  systemPrompt?: string;
-  temperature?: number;
-  maxTokens?: number;
-  reasoningEffort?: ReasoningEffort;
-  constraints?: PipelineConstraints;
-  tools?: ChatTool[];
-  toolChoice?: ChatToolChoice;
-  parallelToolCalls?: boolean;
-  /**
-   * Cap on how many provider hops the proxy may chain when one or more
-   * tools have `executionMode: 'webhook' | 'builtin'`. Each hop is one
-   * provider call. Default 8 server-side, hard cap 16. Ignored when all
-   * tools are inline (the proxy always returns toolCalls verbatim and
-   * the caller drives the loop themselves).
-   */
-  maxToolHops?: number;
-}
-
-export interface CompleteResult {
-  text: string;
-  provider: string;
-  model: string;
-  usage: {
-    promptTokens: number;
-    completionTokens: number;
-  };
-  failoverCount: number;
-  scoresRunId: string | null;
-  /** Present when the LLM invoked tools instead of (or in addition to) emitting text. */
-  toolCalls?: ChatToolCall[];
-}
-
-export type CompleteStreamEvent =
-  | {
-      type: 'meta';
-      provider: string;
-      model: string;
-      failoverCount: number;
-      totalFailoverCount: number;
-      scoresRunId: string | null;
-      hop: number;
-    }
-  | { type: 'delta'; text: string }
-  | (ChatToolCall & { type: 'tool_call' })
-  | {
-      type: 'server_tool_call';
-      id: string;
-      name: string;
-      status: 'started' | 'completed' | 'failed';
-    }
-  | (CompleteResult & { type: 'done' })
-  | { type: 'error'; error: string; code: string };
-
-// --- Realtime (S2S) ---------------------------------------------------------
-
-export type RealtimeProvider = 'openai' | 'google' | 'xai';
-
-export interface RealtimeToolSpec {
-  name: string;
-  description: string;
-  parameters: Record<string, unknown>;
-}
-
-export interface RealtimeConnectParams {
-  /** Persisted agent whose workspace webhook routes should receive lifecycle events. */
-  agentId?: string;
-  provider: RealtimeProvider;
-  model: string;
-  voice?: string;
-  systemPrompt?: string;
-  temperature?: number;
-  inputSampleRate?: 16000 | 24000;
-  outputSampleRate?: 16000 | 24000;
-  tools?: RealtimeToolSpec[];
-  /**
-   * Gemini Live extended-thinking models only: how much the model thinks
-   * before it speaks. Those models REQUIRE a level — Speko defaults it to
-   * `low` — and every other Live model rejects the field.
-   *
-   * GPT-Live's equivalents (`backendModel`, `backendReasoningEffort`) are NOT
-   * here on purpose: that model is hosted on the LiveKit worker, and
-   * `realtime.connect` returns a provider-direct handle that refuses a LiveKit
-   * session. Accepting them would create a session and then throw. Send them
-   * on `POST /v1/sessions` and join with `VoiceConversation` instead.
-   */
-  thinkingLevel?: 'low' | 'medium' | 'high';
-  /**
-   * How much the model thinks before it speaks, on every speech-to-speech
-   * model with a dial: Grok Voice 3.0 (`none` / `high`), GPT-Live's backend
-   * model, and Gemini Live extended-thinking. Mapped to the nearest value the
-   * model takes; a model with no dial rejects the field. Absent falls back to
-   * the agent's `llmOptions.reasoningEffort`, then the model's default.
-   */
-  reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
-  /** Exact-match attributes used only for workspace webhook routing. Requires agentId. */
-  webhookTags?: Record<string, string>;
-  metadata?: Record<string, unknown>;
-  /** Max session duration in seconds. Server-capped at 1800 (30 min). */
-  ttlSeconds?: number;
-  /** Reuse when retrying an ambiguous bootstrap timeout. Generated when omitted. */
-  idempotencyKey?: string;
-}
-
-/**
- * Event shape emitted by a `RealtimeSessionHandle`. Binary audio comes in
- * as `audio` frames; text control messages come through typed variants.
- */
-export type RealtimeFrame =
-  | { type: 'ready'; inputSampleRate: 16000 | 24000; outputSampleRate: 16000 | 24000 }
-  | { type: 'audio'; pcm: Uint8Array; sampleRate: number }
-  | {
-      type: 'transcript';
-      role: 'user' | 'assistant';
-      text: string;
-      final: boolean;
-    }
-  | {
-      type: 'tool_call';
-      callId: string;
-      name: string;
-      arguments: string;
-    }
-  | {
-      type: 'usage';
-      inputAudioTokens: number;
-      outputAudioTokens: number;
-    }
-  | { type: 'interruption'; at: 'user' | 'assistant' }
-  | {
-      type: 'server_tool_call';
-      id: string;
-      name: string;
-      status: 'started' | 'completed' | 'failed';
-    }
-  | { type: 'error'; code: string; message: string }
-  | { type: 'close'; code: number; reason: string };
-
-export type RealtimeEventHandler = (frame: RealtimeFrame) => void;
-
-export interface RealtimeSessionHandle {
-  readonly sessionId: string;
-  readonly expiresAt: string;
-  readonly inputSampleRate: 16000 | 24000;
-  readonly outputSampleRate: 16000 | 24000;
-
-  /** Send a PCM16 audio chunk up to the model. */
-  sendAudio(pcm: Uint8Array): void;
-
-  /** Signal user-turn boundary / commit the input buffer. */
-  commit(): void;
-
-  /** Interrupt the current assistant response. */
-  interrupt(): void;
-
-  /** Return a previously-requested tool call result. */
-  sendToolResult(callId: string, output: string): void;
-
-  /** Subscribe to frames. Returns an unsubscribe callback. */
-  on(handler: RealtimeEventHandler): () => void;
-
-  /** Close the session. Safe to call multiple times. */
-  close(code?: number, reason?: string): void;
-}
-
 // ─── Voice (phone dial) ──────────────────────────────────────────────
 
 export interface VoiceDialParams {
@@ -617,6 +190,15 @@ export interface VoiceDialParams {
   /** Routing intent — language is required, optimizeFor optional. */
   intent?: RoutingIntent;
   constraints?: PipelineConstraints;
+  /**
+   * `'s2s'` runs the call on a realtime (speech-to-speech) model; default is
+   * the agent's own run mode. A realtime call lasts at most 3,600 seconds and
+   * is refused with 400 `REALTIME_UNAVAILABLE` while no worker runs realtime,
+   * `HANDOFF_UNAVAILABLE` with `handoff`, `CALL_BEHAVIOR_UNSUPPORTED` with
+   * answering-machine settings it cannot honour, and
+   * `FISH_LIVE3_PHONE_UNSUPPORTED` on a Fish Live 3 agent.
+   */
+  runMode?: 'cascade' | 's2s';
   /** TTS voice id passed through to the picked TTS provider. */
   voice?: string;
   /** Agent system prompt. */
@@ -676,13 +258,12 @@ export interface VoiceDialParams {
    */
   timezone?: string;
   llm?: {
+    /** 0 to 2. */
     temperature?: number;
     maxTokens?: number;
-    /** See {@link AgentLlmOptions.reasoningEffort}. */
-    reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
   };
   ttsOptions?: { sampleRate?: number; speed?: number };
-  sttOptions?: { keywords?: string[]; prompt?: string; language?: string };
+  sttOptions?: { keywords?: string[]; language?: string };
   /** Server-side wall-clock cap in seconds. Values are clamped server-side to 30s-4h. */
   maxDurationSeconds?: number;
   /**
@@ -825,10 +406,11 @@ export interface VoiceDialParams {
 
 export interface VoiceDialResult {
   sessionId: string;
-  callControlId: string;
+  /** The telephony call; `calls.get(callId)` reads it. */
+  callId: string;
   roomName: string;
-  /** 'dialing' on a real call, 'dialing-stub' if managed telephony isn't configured. */
-  status: 'dialing' | 'dialing-stub';
+  /** The caller's leg status. */
+  status: string;
   to: string;
   from: string;
 }
@@ -837,8 +419,7 @@ export interface VoiceDialResult {
 
 /**
  * One turn from `GET /v1/sessions/:id/transcript` — the lightweight live
- * transcript poll. Note the camelCase keys: this endpoint's serialization
- * differs from the snake_case `CallTranscriptEntry` embedded in `CallDetail`.
+ * transcript poll.
  */
 export interface SessionTranscriptEntry {
   id: string;
@@ -881,51 +462,15 @@ export interface SessionTranscript {
   timings?: SessionTranscriptEntry[];
 }
 
-/**
- * One push from `sessions.stream()` (SSE under the hood, auto-reconnecting).
- * `end` is always the final event; transport-level reconnects and server
- * stream rotations are handled inside the SDK and never surface here.
- */
-export type SessionStreamEvent =
-  | { type: 'status'; status: string; endedAt: string | null }
-  | { type: 'transcript'; turn: SessionTranscriptEntry }
-  | { type: 'event'; event: CallEvent }
-  | { type: 'end'; reason: 'session_ended' };
-
-export interface SessionStreamOptions {
-  /**
-   * Resume position (`"<lastTurnIndex>:<lastEventCreatedAtMs>"`). Rarely
-   * needed — the iterator tracks it internally across reconnects; pass it
-   * only to resume a NEW iterator after your own process restarted.
-   */
-  cursor?: string;
-  /** Abort to stop streaming (the iterator returns). */
-  signal?: AbortSignal;
-}
-
 // ─── Phone numbers ───────────────────────────────────────────────────
 
 export type PhoneNumberDirection = 'inbound' | 'outbound' | 'both';
-export type PhoneNumberSource = 'managed' | 'sip_trunk';
-export type PhoneNumberSmsAssignmentStatus =
-  | 'FAILED_ASSIGNMENT'
-  | 'PENDING_ASSIGNMENT'
-  | 'ASSIGNED'
-  | 'PENDING_UNASSIGNMENT'
-  | 'FAILED_UNASSIGNMENT';
 
 export interface PhoneNumberSetupStatus {
   status: 'ready' | 'action_required' | 'suspended';
   inboundReady: boolean;
   outboundReady: boolean;
   agentReady: boolean;
-  forwardingRequired: boolean;
-  /**
-   * `sip:<E.164>@<host>` your carrier must forward inbound calls to when
-   * `forwardingRequired` is true; null otherwise.
-   */
-  forwardingSipUri: string | null;
-  sipConnectionReady: boolean;
   issues: string[];
 }
 
@@ -933,157 +478,130 @@ export interface PhoneNumberRow {
   id: string;
   organizationId: string;
   e164: string;
-  source: PhoneNumberSource;
-  /** Platform-neutral resource id for a platform-managed number. */
-  providerResourceId: string | null;
-  /** @deprecated Use `providerResourceId`. */
-  telnyxPhoneNumberId: string | null;
-  /** @deprecated LiveKit trunk IDs are internal and no longer exposed. */
-  sipTrunkId: string | null;
-  sipConnectionInstallationId: string | null;
-  sipProviderName: string | null;
   direction: PhoneNumberDirection;
-  dispatchMetadataTemplate: Record<string, unknown> | null;
-  label: string | null;
-  /** Outbound caller name (CNAM) listed for this number; null when none. */
-  callerName?: string | null;
-  /** When `callerName` last changed; carriers pick up a new name within about 72 hours. */
-  callerNameUpdatedAt?: string | null;
-  /** Whether a caller name can be set: US local numbers bought through Speko. */
-  callerNameSupported?: boolean;
-  /**
-   * What a caller hears when this number takes a voicemail; null when the
-   * number uses the workspace's greeting, or the built-in one.
-   */
-  voicemailGreeting?: string | null;
-  sms10dlcProfileId: string | null;
-  smsCampaignId: string | null;
-  smsAssignmentStatus: PhoneNumberSmsAssignmentStatus | null;
-  smsAssignmentUpdatedAt: string | null;
-  telnyxMessagingProfileId: string | null;
-  smsMessagingProfileStatus: 'pending' | 'ready' | 'failed';
-  smsMessagingProfileUpdatedAt: string | null;
-  smsMessagingProfileError: string | null;
-  smsAutomationEnabled: boolean;
-  /**
-   * 1:1 link to a persisted agent. When set, inbound calls hydrate
-   * pipeline config from the agent row instead of (or alongside) the
-   * dispatch_metadata_template.
-   */
   agentId: string | null;
-  /**
-   * Inbound destination when this number answers to a HUMAN rather than an
-   * agent — the org-defined broker whose softphone is rung. Mutually
-   * exclusive with `agentId`: assigning one clears the other, because a number
-   * routed to a broker is provisioned so that no agent joins ahead of them.
-   */
+  /** The broker inbound calls ring instead of an agent. */
   routeToBrokerId: string | null;
+  label: string | null;
+  /** The number's own voicemail greeting; null uses the workspace's. */
+  voicemailGreeting: string | null;
+  /** The caller name the carrier confirmed. */
+  callerName: string | null;
+  /** A caller name change is being sent. */
+  callerNamePending: boolean;
+  /** Why the carrier refused the last caller name change. */
+  callerNameError: string | null;
   setupStatus: PhoneNumberSetupStatus;
-  nextChargeAt: string;
-  lastChargedAt: string | null;
-  /** Effective billing-or-compliance suspension timestamp. */
   suspendedAt: string | null;
-  /** Billing-only suspension, retained independently from compliance review. */
-  billingSuspendedAt?: string | null;
-  /** Compliance-only suspension for Speko-managed numbers. */
-  complianceSuspendedAt?: string | null;
-  suspensionReason?: 'billing' | 'compliance' | null;
+  complianceSuspendedAt: string | null;
+  suspensionReason: 'billing' | 'compliance' | null;
+  /** Monthly rent in micro-USD; null while the number is not rented. */
+  monthlyPriceMicroUsd: string | null;
+  nextChargeAt: string | null;
+  /** A number suspended for unpaid rent is released at this time unless the rent is paid. */
+  releaseAfter: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
+/**
+ * A purchase. Pass the prices `searchAvailable` showed: the order is refused
+ * if the number now costs more. A number with `aboveStandardPrice` needs both.
+ */
 export interface PhoneNumberCreateParams {
   e164: string;
+  /** ISO 3166-1 alpha-2 country the number was searched in; default US. */
+  country?: string;
   direction?: PhoneNumberDirection;
-  /** Dispatch metadata template (variables `{{var}}` resolved at dial). */
-  dispatchMetadataTemplate?: Record<string, unknown>;
-  label?: string;
-  /** 1:1 link to an agent in the same org. */
   agentId?: string;
+  label?: string;
+  /** Micro-USD string, from `AvailablePhoneNumber.setupPriceMicroUsd`. */
+  expectedSetupPriceMicroUsd?: string;
+  /** Micro-USD string, from `AvailablePhoneNumber.monthlyPriceMicroUsd`. */
+  expectedMonthlyPriceMicroUsd?: string;
 }
 
-export type PhoneNumberImportSipTrunkParams = {
+/**
+ * A number purchase (`POST /v1/phone-numbers`, `GET /v1/phone-numbers/orders/:id`).
+ * `phoneNumberId` is set once it is `completed`.
+ */
+export interface PhoneNumberOrder {
+  id: string;
+  status: 'pending' | 'completed' | 'failed';
   e164: string;
-  /** Optional provider/account label for display. */
-  sipProviderName?: string;
-  direction?: PhoneNumberDirection;
-  /** Dispatch metadata template (variables `{{var}}` resolved at dial). */
-  dispatchMetadataTemplate?: Record<string, unknown>;
-  label?: string;
-  /** 1:1 link to an agent in the same org. */
-  agentId?: string;
-} & (
-  | {
-      /** Installed SIP connection integration id. Preferred for productized SIP connections. */
-      sipConnectionInstallationId: string;
-      /** Legacy LiveKit outbound trunk id. Ignored when `sipConnectionInstallationId` is present. */
-      sipTrunkId?: string;
-    }
-  | {
-      /** Legacy LiveKit outbound trunk id. Use `sipConnectionInstallationId` for new integrations. */
-      sipTrunkId: string;
-      sipConnectionInstallationId?: string;
-    }
-);
+  setupPriceMicroUsd: string;
+  monthlyPriceMicroUsd: string;
+  phoneNumberId: string | null;
+  failureReason: string | null;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+/** A number on your own PBX trunk (`POST /v1/phone-numbers/import`). */
+export interface PbxNumber {
+  id: string;
+  e164: string;
+  agentId: string;
+  routeToBrokerId: string | null;
+  verified: boolean;
+  verification: { expiresAt: string; attemptsLeft: number } | null;
+}
+
+export interface PhoneNumberImportParams {
+  e164: string;
+  agentId: string;
+}
 
 export interface PhoneNumberUpdateParams {
   direction?: PhoneNumberDirection;
-  dispatchMetadataTemplate?: Record<string, unknown> | null;
   label?: string | null;
   /** Pass `null` to unlink, a string to relink. */
   agentId?: string | null;
   /**
    * Route inbound calls on this number to a human broker's softphone instead of
    * an agent — pass your org-defined broker id, or `null` to stop. Setting
-   * it clears `agentId`, and setting `agentId` clears it; sending both in one
-   * request is a validation error. Requires the human-calling feature.
+   * it unlinks the agent.
    */
   routeToBrokerId?: string | null;
-  /** Owner/admin-only opt-in for inbound SMS agent replies on this number. */
+  /** Whether a new SMS thread on the number starts with agent replies on. */
   smsAutomationEnabled?: boolean;
   /**
-   * Owner/admin-only. Outbound caller name (CNAM) for a US local number bought
-   * through Speko: letters, digits and spaces, at most 15 characters. `null` or
-   * an empty string removes it. Carriers pick it up within about 72 hours.
+   * Owner/admin-only. Outbound caller name (CNAM): 1 to 15 letters, digits and
+   * spaces. `null` removes it.
    */
   callerName?: string | null;
-  /**
-   * What a caller hears when this number takes a voicemail, at most 500
-   * characters once spaces and line breaks are collapsed. `null` or an empty
-   * string removes it, so the number uses the workspace's greeting.
-   */
+  /** What a caller hears when this number takes a voicemail; `null` uses the workspace's. */
   voicemailGreeting?: string | null;
 }
 
+/**
+ * A number you can buy (`GET /v1/phone-numbers/available`). Prices are
+ * micro-USD strings: `"1000000"` is $1.00.
+ */
 export interface AvailablePhoneNumber {
   e164: string;
-  friendlyName: string;
-  monthlyCostUsd: number;
-  upfrontCostUsd: number;
-  features: string[];
-  region: {
-    state: string | null;
-    locality: string | null;
-    rateCenter: string | null;
-  };
-  /**
-   * `true` for a number Speko already holds activated. Warm numbers are
-   * listed first and can place calls the moment they are bought; others may
-   * need up to a minute before their first outbound call connects.
-   */
-  warm?: boolean;
+  country: string;
+  locality: string | null;
+  region: string | null;
+  setupPriceMicroUsd: string;
+  monthlyPriceMicroUsd: string;
+  /** The carrier's price for this number is above the plan's: a purchase must pass both expected prices. */
+  aboveStandardPrice: boolean;
+  /** Already activated, so its first call works at once. */
+  warm: boolean;
 }
 
 export interface PhoneNumberSearchParams {
-  /** `US` or `CA`. Omitted: a Canadian area code searches Canada, anything else the US. */
-  country?: 'US' | 'CA';
-  /** 3-digit US or Canadian area code, e.g. "415" or "416". */
+  /** ISO 3166-1 alpha-2 country; default US. */
+  country?: string;
+  /** 2 to 5 digits. */
   areaCode?: string;
-  /** Two-letter US state (e.g. "TX"), or Canadian province (e.g. "ON") with `country: 'CA'`. */
+  /** Two- or three-letter state or province. */
   state?: string;
-  /** Optional locality filter, e.g. "San Francisco". */
   locality?: string;
-  /** Max results. Default 10. */
+  /** Digits the number must contain. */
+  contains?: string;
+  /** 1 to 50. */
   limit?: number;
 }
 
@@ -1096,8 +614,6 @@ export type PhoneNumberKybStatus =
   | 'revoked';
 
 export type PhoneNumberKybSubmissionStatus = Exclude<PhoneNumberKybStatus, 'missing'>;
-
-export type PhoneNumberKybSlackNotificationStatus = 'not_queued' | 'queued' | 'enqueue_failed';
 
 export interface PhoneNumberKybBusinessProfile {
   legalName: string;
@@ -1143,7 +659,6 @@ export interface PhoneNumberKybAttestationContract {
   version: string;
   text: string;
   termsVersion: string;
-  termsUrl: string;
 }
 
 export interface PhoneNumberKybDraftParams {
@@ -1171,40 +686,38 @@ export interface PhoneNumberKybSubmission {
   status: PhoneNumberKybSubmissionStatus;
   businessProfile: PhoneNumberKybBusinessProfile | null;
   authorizedRepresentative: PhoneNumberKybAuthorizedRepresentative | null;
-  declaration?: PhoneNumberKybDeclaration | null;
-  attestor?: PhoneNumberKybAttestor | null;
+  declaration: PhoneNumberKybDeclaration | null;
+  attestor: PhoneNumberKybAttestor | null;
   attestationAccepted: boolean;
-  attestationVersion?: string | null;
-  attestationText?: string | null;
-  termsVersion?: string | null;
+  attestationVersion: string | null;
+  attestationText: string | null;
+  termsVersion: string | null;
   attestedAt: string | null;
-  accessHoldAt?: string | null;
-  accessHoldReason?: 'rejected' | 'revoked' | null;
+  accessHoldAt: string | null;
+  accessHoldReason: string | null;
   submittedByUserId: string | null;
   submittedByEmail: string | null;
   submittedByApiKeyId: string | null;
   submittedAt: string | null;
-  reviewerUserId: string | null;
-  reviewerEmail: string | null;
   reviewedAt: string | null;
   rejectionReason: string | null;
-  slackNotificationStatus: PhoneNumberKybSlackNotificationStatus;
-  slackNotificationJobId: string | null;
-  slackNotificationError: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface PhoneNumberKybOverview {
   status: PhoneNumberKybStatus;
+  submissionMode: 'manual' | 'automatic_oauth' | 'migration_exception';
   submission: PhoneNumberKybSubmission | null;
-  declarationPrefill?: PhoneNumberKybDeclaration;
-  requiredAttestation?: PhoneNumberKybAttestationContract;
-  attestationRequired?: boolean;
-  complianceAccess?: 'enabled' | 'awaiting_attestation' | 'suspended';
-  prefill: {
-    businessProfile: PhoneNumberKybBusinessProfile;
-    authorizedRepresentative: PhoneNumberKybAuthorizedRepresentative;
+  declarationPrefill: PhoneNumberKybDeclaration;
+  requiredAttestation: PhoneNumberKybAttestationContract;
+  attestationRequired: boolean;
+  complianceAccess: 'enabled' | 'awaiting_attestation' | 'suspended';
+  /** The hold suspending the workspace's numbers, when `complianceAccess` is `suspended`. */
+  complianceHold: {
+    reason: 'rejected' | 'revoked';
+    since: string;
+    rejectionReason: string | null;
   } | null;
 }
 
@@ -1896,150 +1409,52 @@ export type AgentUpdateParams = Partial<
 
 // ─── Calls ───────────────────────────────────────────────────────────
 
-export interface CallTranscriptEntry {
-  id: string;
-  index: number;
-  source: 'user' | 'agent' | 'system';
-  text: string;
-  started_at: string;
-  ended_at: string | null;
-  provider: string | null;
-  model: string | null;
-  metadata: Record<string, unknown>;
-  eou_ms?: number | null;
-  llm_ttft_ms?: number | null;
-  tts_ttfb_ms?: number | null;
-  latency_status?: 'partial' | 'complete' | 'interrupted' | 'error' | null;
-  conversational_latency_ms?: number | null;
-}
-
-export interface CallCostLine {
-  provider: string;
-  metric: string;
-  quantity: number;
-  keySource: KeySource;
-  costMicroUsd: string;
-}
-
-export interface CallReportWebhookDelivery {
-  endpointId: string;
-  deliveryId: string;
-  eventId: string;
-  delivered: boolean;
-  status: number | null;
-  error: string | null;
-  createdAt: string;
-}
-
 /**
- * Machine detection and voicemail handling for a call — the `voicemail` block
- * of the call report and the `call.report` webhook.
+ * A call's post-call report (`GET /v1/calls/:id/report`), in the
+ * `call.report` webhook's names.
  */
-export interface CallReportVoicemail {
-  /** A recordable mailbox was reached. */
-  detected: boolean;
-  /**
-   * Latest machine-detection verdict for the line (`human`, `machine-vm`,
-   * `machine-ivr`, `machine-unavailable`, `unknown`); `null` when detection
-   * did not run.
-   */
-  amd_verdict: string | null;
-  /**
-   * Result of `onMachine: 'leave_message'`. `call_ended`: the far end hung up
-   * while the message played. `not_attempted`: the call ended before the
-   * message started (during the greeting). `null` when no message was owed.
-   */
-  delivery:
-    | 'delivered'
-    | 'missing_message'
-    | 'greeting_timeout'
-    | 'playout_failed'
-    | 'call_ended'
-    | 'not_attempted'
-    | (string & {})
-    | null;
-}
-
 export interface CallReport {
+  call_id: string;
   session_id: string;
-  organization_id: string;
   summary: string;
   outcome: string;
-  /**
-   * Whether anybody reached anybody, from what was recorded on the line
-   * rather than the analysis: `outcome` can read `completed` on a call nobody
-   * spoke on. `null` while open; absent on reports from before the field.
-   */
-  contact?: 'connected' | 'no_answer' | 'not_connected' | 'no_response' | (string & {}) | null;
-  structured_data: Record<string, unknown>;
-  /**
-   * Caller-defined extraction values, keyed by field name — the same object the
-   * `call.report` webhook delivers. `{}` when the agent declares no fields.
-   */
-  custom_data: Record<string, unknown>;
-  transcript: { entries: CallTranscriptEntry[] };
-  cost_micro_usd: string;
-  cost_breakdown: CallCostLine[];
-  artifacts: Record<string, unknown>;
-  metadata: Record<string, unknown>;
-  scheduled_callback: ScheduledCallback | Record<string, unknown> | null;
-  /** `null` on reports finalized before this field existed. */
-  voicemail?: CallReportVoicemail | null;
-  analysis_status: 'heuristic' | 'completed' | 'failed';
-  analysis_provider: string | null;
-  analysis_model: string | null;
-  analysis_error: string | null;
-  analysis_completed_at: string | null;
-  /** @deprecated Aggregate retained through the current SDK major version. */
-  post_call_webhook_status: 'not_configured' | 'pending' | 'delivered' | 'failed';
-  /** @deprecated Aggregate retained through the current SDK major version. */
-  post_call_webhook_attempts: number;
-  /** @deprecated Aggregate retained through the current SDK major version. */
-  post_call_webhook_next_retry_at: string | null;
-  /** @deprecated Aggregate retained through the current SDK major version. */
-  post_call_webhook_delivered_at: string | null;
-  /** @deprecated Aggregate retained through the current SDK major version. */
-  post_call_webhook_error: string | null;
-  /** Canonical per-endpoint results; singular post-call fields are deprecated aggregates. */
-  webhook_deliveries: CallReportWebhookDelivery[];
+  outcome_label: string | null;
+  analysis_status: string;
+  structured_data: { custom_data: unknown };
+  /** Caller-defined extraction values, keyed by field name. */
+  custom_data: unknown;
+  criteria_results: unknown;
+  transcript: { entries: unknown[] };
   created_at: string;
-  updated_at: string;
 }
 
-export type ScheduledCallbackStatus =
-  | 'scheduled'
-  | 'dispatching'
-  | 'dispatched'
-  | 'cancelled'
-  | 'failed';
+export type ScheduledCallbackStatus = 'scheduled' | 'dispatched' | 'cancelled' | 'failed';
 
 export interface ScheduledCallback {
   id: string;
-  organization_id: string;
-  source_session_id: string | null;
-  created_session_id: string | null;
-  agent_id: string | null;
-  phone_number_id: string | null;
-  to_number: string;
-  from_number: string | null;
-  scheduled_at: string;
-  status: ScheduledCallbackStatus;
+  sourceSessionId: string | null;
+  createdSessionId: string | null;
+  agentId: string | null;
+  to: string;
+  from: string | null;
+  scheduledAt: string;
+  status: ScheduledCallbackStatus | (string & {});
   reason: string | null;
   instructions: string | null;
   summary: string | null;
-  pipeline_config: Record<string, unknown>;
-  metadata: Record<string, unknown>;
-  failure_cause: string | null;
-  attempted_at: string | null;
-  dispatched_at: string | null;
-  cancelled_at: string | null;
-  created_at: string;
-  updated_at: string;
+  failureCause: string | null;
+  attemptedAt: string | null;
+  dispatchedAt: string | null;
+  cancelledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ScheduledCallbacksListParams {
   status?: ScheduledCallbackStatus;
+  /** A session id (UUID). */
   sourceSessionId?: string;
+  /** 1 to 100. */
   limit?: number;
 }
 
@@ -2047,22 +1462,16 @@ export interface CancelScheduledCallbackParams {
   reason?: string;
 }
 
-export interface FinalizeCallReportParams {
-  forceAnalysis?: boolean;
-  retryWebhook?: boolean;
+/** `calls.finalizeReport` while the post-call job has not run yet (HTTP 202). */
+export interface CallReportPending {
+  session_id: string;
+  status: 'pending';
+  /** When the report is due. */
+  available_at: string;
 }
 
-export interface FinalizeCallReportResult {
-  session_id: string;
-  summary: string;
-  outcome: string;
-  /** Whether anybody reached anybody; see `CallReport.contact`. */
-  contact?: 'connected' | 'no_answer' | 'not_connected' | 'no_response' | (string & {}) | null;
-  cost_micro_usd: string;
-  /** @deprecated Aggregate retained through the current SDK major version. */
-  webhook: unknown;
-  webhook_deliveries: CallReportWebhookDelivery[];
-}
+/** The report (200), or when it will be ready (202). */
+export type FinalizeCallReportResult = CallReport | CallReportPending;
 
 export interface CallRecording {
   url: string;
@@ -2092,13 +1501,14 @@ export interface WebJoinResult {
  */
 export type CallListenCredentials = CallJoinCredentials;
 
-export interface EndCallResult {
-  ok: true;
-  /** `ending` when teardown was requested; `already_ended` when the call was over. */
-  status: 'ending' | 'already_ended';
-  /** ISO timestamp, present only with `already_ended`. */
-  ended_at?: string;
-}
+export type EndCallResult =
+  | { ok: true; status: 'ending' }
+  | {
+      ok: true;
+      /** `ended` when the session had nothing to tear down; `already_ended` when it was over. */
+      status: 'ended' | 'already_ended';
+      ended_at: string | null;
+    };
 
 /**
  * `respond`: the agent tells the caller at the next gap in the conversation.
@@ -2129,84 +1539,84 @@ export interface SendCallMessageResult {
   mode: CallMessageMode;
 }
 
+/** One carrier or edge event on a call leg (`GET /v1/calls/:id/events`). */
 export interface CallEvent {
-  id: string;
-  session_id: string | null;
-  organization_id: string;
-  provider: 'livekit' | 'telnyx' | 'speko' | string;
-  event_type: string;
-  status: string | null;
-  failure_cause: string | null;
-  sip_status_code: number | null;
-  sip_status: string | null;
-  occurred_at: string;
-  payload: Record<string, unknown>;
-  created_at: string;
+  legId: string;
+  source: 'carrier' | 'edge';
+  type: string;
+  occurredAt: string;
+  /** Whether the event changed the leg's state. */
+  applied: boolean;
 }
 
-export interface CallTransfer {
+/** One leg of a telephony call. Prices are micro-USD strings. */
+export interface CallLeg {
   id: string;
-  session_id: string;
-  organization_id: string;
-  kind: 'blind' | 'warm';
-  status: 'requested' | 'screening' | 'bridging' | 'completed' | 'failed' | 'cancelled';
-  transfer_to: string;
-  from_room_name: string | null;
-  consultation_room_name: string | null;
-  caller_participant_identity: string | null;
-  recipient_participant_identity: string | null;
-  outbound_trunk_id: string | null;
-  screening_prompt: string | null;
-  summary: string | null;
-  failure_cause: string | null;
-  metadata: Record<string, unknown>;
-  created_at: string;
-  updated_at: string;
-  completed_at: string | null;
-}
-
-export interface CallTransferResponse extends CallTransfer {
-  routing_attempts?: (CallTransfer | null)[];
-  next_transfer?: CallTransfer | null;
-  fallback?: WarmTransferFallbackResult | null;
-}
-
-export interface CallDetail {
-  id: string;
-  call_id: string;
-  resource_uri: string;
-  agent_id: string | null;
+  direction: 'inbound' | 'outbound';
+  role: 'primary' | 'transfer' | 'consult';
   status: string;
-  kind: string;
-  room_name: string | null;
-  language: string;
-  pipeline_config: Record<string, unknown>;
+  to: string;
+  from: string;
+  transport: string;
+  capabilityRevision: string;
+  answeredAt: string | null;
+  endedAt: string | null;
+  endReason: string | null;
+  billableSeconds: number | null;
+  chargeMicroUsd: string | null;
+}
+
+/**
+ * A telephony call (`GET /v1/calls/:id`, a blind transfer's reply). The
+ * transcript is `sessions.transcript(sessionId)`, the report
+ * `calls.report(id)`, the recording `calls.recording(id)`.
+ */
+export interface Call {
+  id: string;
+  /** The agent session; the id `sessions.*` takes. Null on a call with no agent. */
+  sessionId: string | null;
+  direction: 'inbound' | 'outbound';
+  agentId: string | null;
+  status: 'active' | 'ended';
+  createdAt: string;
+  endedAt: string | null;
+  legs: CallLeg[];
+}
+
+/** A warm transfer, by its consult leg. */
+export interface WarmTransfer {
+  id: string;
+  callId: string;
+  mode: 'warm';
+  to: string;
+  status:
+    | 'dialing'
+    | 'ringing'
+    | 'bridging'
+    | 'bridged'
+    | 'cancelling'
+    | 'cancelled'
+    | 'failed'
+    | 'ended';
+  answeredAt: string | null;
+  bridgedAt: string | null;
+  endedAt: string | null;
+  endReason: string | null;
+  createdAt: string;
   metadata: Record<string, unknown>;
-  created_at: string;
-  updated_at: string;
-  ended_at: string | null;
-  duration_seconds: number | null;
-  recording_status: string | null;
-  recording_duration_ms: number | null;
-  recording_resource_uri: string;
-  report: CallReport | null;
-  transfers: CallTransfer[];
-  transcript: { entries: CallTranscriptEntry[] };
-  span_tree: Record<string, unknown>;
+  /** The next destination's transfer, when this one moved on. */
+  nextTransferId: string | null;
+  fallback: Record<string, unknown> | null;
 }
 
 export interface BlindTransferParams {
+  /** E.164 destination. */
   to: string;
-  participantIdentity?: string;
-  playDialtone?: boolean;
-  ringingTimeout?: number;
-  headers?: Record<string, string>;
 }
 
 export interface WarmTransferDestination {
   to: string;
   label?: string;
-  outboundTrunkId?: string;
   screeningPrompt?: string;
   /** `false` adds the recipient straight into the call on answer, with no screening agent. */
   screening?: boolean;
@@ -2224,42 +1634,32 @@ export interface WarmTransferFallback {
 export interface WarmTransferVoicemailDetection {
   mode?: 'agent' | 'amd' | 'disabled';
   enabled?: boolean;
+  /** 1 to 60. */
   timeoutSeconds?: number;
-}
-
-export interface WarmTransferFallbackResult {
-  action: 'return_to_assistant' | 'take_message' | 'end_call';
-  message: string;
-  take_message_prompt: string | null;
-  hold_audio_url: string | null;
-  voicemail_detected: boolean;
 }
 
 export interface WarmTransferParams {
   to?: string;
+  /** Tried in order (1 to 10), then `fallback`. */
   destinations?: WarmTransferDestination[];
   from?: string;
-  participantIdentity?: string;
-  outboundTrunkId?: string;
   screeningPrompt?: string;
   /** `false` adds the recipient straight into the call on answer, with no screening agent. */
   screening?: boolean;
   summary?: string;
+  /** 1 to 120 seconds. */
   ringingTimeout?: number;
   waitUntilAnswered?: boolean;
   fallback?: WarmTransferFallback;
   voicemailDetection?: WarmTransferVoicemailDetection;
+  /** Echoed on the transfer. */
   metadata?: Record<string, unknown>;
-}
-
-export interface CompleteWarmTransferParams {
-  recipientParticipantIdentity?: string;
-  summary?: string;
 }
 
 export interface CancelWarmTransferParams {
   reason?: string;
   summary?: string;
+  /** `false` stops the destination list, which then applies its fallback. */
   tryNext?: boolean;
   voicemailDetected?: boolean;
 }
@@ -2977,13 +2377,8 @@ export interface SmsStreamEvent {
 /** Whether Meta lets a WhatsApp number take calls. `unknown` when Meta could not be read. */
 export type WhatsAppCallingStatus = 'enabled' | 'disabled' | 'unknown';
 
-/**
- * How a WhatsApp number reaches Speko. `customer_app` is your own Meta app and
- * carries the settings its WhatsApp webhook needs; `platform` is Speko's app.
- */
-export type WhatsAppNumberConnection =
-  | { id: string; kind: 'platform' }
-  | { id: string; kind: 'customer_app'; webhookUrl: string; verifyToken: string };
+/** `staged` until the Speko SIP edge holds the number, then `active`; `withdrawing` while a disconnect removes it. */
+export type WhatsAppNumberStatus = 'staged' | 'active' | 'withdrawing';
 
 export interface WhatsAppNumber {
   id: string;
@@ -2993,9 +2388,11 @@ export interface WhatsAppNumber {
   displayName: string | null;
   /** The agent that answers calls to the number; `null` when none does. */
   agentId: string | null;
+  status: WhatsAppNumberStatus;
   callingStatus: WhatsAppCallingStatus;
   callingStatusCheckedAt: string | null;
-  connection: WhatsAppNumberConnection;
+  /** The connection; its `id` is what `disconnect` takes. */
+  connection: { id: string };
   createdAt: string;
 }
 
@@ -3005,8 +2402,6 @@ export interface WhatsAppConnectParams {
    * `whatsapp_business_messaging` permissions. Stored encrypted, never returned.
    */
   accessToken: string;
-  /** App secret of the Meta app that receives your `calls` webhooks. Stored encrypted, never returned. */
-  appSecret: string;
   /** Meta's numeric phone number ID, not the phone number. */
   phoneNumberId: string;
   /** The agent that answers calls. Omit or `null` to connect without one. */
@@ -3016,10 +2411,6 @@ export interface WhatsAppConnectParams {
 export interface WhatsAppConnection {
   /** Connection id; pass it to `disconnect`. */
   id: string;
-  /** Callback URL for your Meta app's WhatsApp webhook. */
-  webhookUrl: string;
-  /** Verify token for your Meta app's WhatsApp webhook. */
-  verifyToken: string;
   number: WhatsAppNumber;
 }
 
@@ -3031,10 +2422,6 @@ export interface WhatsAppNumberUpdateParams {
 export interface WhatsAppDisconnectResult {
   id: string;
   revokedAt: string;
-  /**
-   * Calls in progress Speko failed to end: `0` normally, `null` on a repeat
-   * or when it could not read which calls were in progress. The number
-   * is disconnected either way.
-   */
-  callsNotEnded: number | null;
 }
+
+export type * from './router.js';

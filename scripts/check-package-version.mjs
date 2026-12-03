@@ -13,7 +13,7 @@ try {
     userAgents.push(new Headers(init.headers).get('user-agent'));
     return Response.json([]);
   };
-  const sdk = new Speko({ apiKey: 'version-check', baseUrl: 'https://sdk-version.invalid' });
+  const sdk = new Speko({ apiKey: 'sk_speko_version_check', baseUrl: 'https://sdk-version.invalid' });
   await sdk.agents.list();
   assert.deepEqual(
     userAgents,

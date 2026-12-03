@@ -9,7 +9,6 @@ import type {
   AgentToolRow,
   AgentToolUpdateParams,
   AgentUpdateParams,
-  ChatTool,
   PhoneNumberRow,
 } from '../types/index.js';
 
@@ -73,9 +72,7 @@ export class Agents {
   }
 
   /**
-   * Unlink a phone number from any agent. Inbound calls fall back to
-   * the number's `dispatchMetadataTemplate` (or fail if neither is
-   * configured). Internally calls `PATCH /v1/phone-numbers/:id` with
+   * Unlink a phone number from any agent. Internally calls `PATCH /v1/phone-numbers/:id` with
    * `{ agentId: null }`.
    */
   detachPhoneNumber(phoneNumberId: string): Promise<PhoneNumberRow> {
@@ -178,35 +175,4 @@ export class AgentTools {
       abortSignal,
     );
   }
-
-  /**
-   * Fetch this agent's registered tools and convert them into the
-   * {@link ChatTool}[] shape that {@link Speko.complete} accepts. Handles all
-   * four source kinds (`inline`, `webhook`, `builtin`, `integration`) — load
-   * once and pass the result straight to `speko.complete({ tools })`.
-   */
-  async listChatTools(
-    agentId: string,
-    abortSignal?: AbortSignal,
-    opts?: { available?: boolean },
-  ): Promise<ChatTool[]> {
-    const rows = await this.list(agentId, abortSignal, opts);
-    return rows.map(toChatTool);
-  }
-}
-
-/**
- * Convert a serialized {@link AgentToolRow} into a {@link ChatTool}. The row's
- * `source` is structurally identical to `ChatToolSource` for every kind, so the
- * mapping is a direct passthrough; `executionMode` is derived from `source.kind`.
- */
-function toChatTool(row: AgentToolRow): ChatTool {
-  return {
-    name: row.name,
-    description: row.description,
-    parameters: row.parameters,
-    executionMode: row.source.kind,
-    source: row.source,
-    ...(row.preToolSpeech !== undefined && { preToolSpeech: row.preToolSpeech }),
-  };
 }

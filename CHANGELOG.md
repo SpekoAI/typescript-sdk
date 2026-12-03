@@ -1,3 +1,21 @@
+## 1.0.0
+
+The SDK for the new Speko platform. Published under the `next` dist-tag. See [MIGRATION.md](./MIGRATION.md) for each change.
+
+### Breaking
+
+- Two hosts, no defaults: `baseUrl` (or `SPEKO_API_URL`) for the platform, `routerUrl` (or `SPEKO_ROUTER_URL`) for `transcribe`, `synthesize`, `complete` and `completeStream`. A call without its host throws `SpekoConfigError`.
+- The API key must start with `sk_speko_`.
+- `transcribe`, `synthesize`, `complete` and `completeStream` use the router's request and result shapes. `transcribe` takes PCM16 WAV only. `transcribeStream` and `synthesizeStream` are removed.
+- Removed: `realtime.connect`, `sessions.stream`, `agents.tools.listChatTools`.
+- `phoneNumbers.create` returns an order; `getOrder`, `listOrders` and `importNumber` are new, `importSipTrunk` is removed.
+- Call, transfer, callback, report, number, KYB, usage and WhatsApp types follow the new platform.
+- `voice.dial` returns `callId` and accepts `runMode: 's2s'`.
+
+### Features
+
+- `SpekoApiError` carries the router's `hint`, `retryable` and `requestId`.
+
 ## 0.5.9
 
 ### Features

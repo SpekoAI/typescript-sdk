@@ -1,0 +1,170 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Speko, SpekoApiError, SpekoConfigError, type CompleteStreamEvent } from '../src/index.js';
+import { llmStream, routerError, sse } from './fixtures/router.js';
+
+afterEach(() => vi.unstubAllGlobals());
+
+const speko = () =>
+  new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test', routerUrl: 'https://router.test' });
+
+function stream(body: string, status = 200) {
+  const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+    new Response(body, { status, headers: { 'Content-Type': 'text/event-stream' } }),
+  );
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+const params = {
+  input: [{ type: 'message' as const, role: 'user' as const, content: [{ type: 'text' as const, text: 'Hi' }] }],
+  max_output_tokens: 64,
+};
+
+async function collect(iterable: AsyncIterable<CompleteStreamEvent>) {
+  const events: CompleteStreamEvent[] = [];
+  for await (const event of iterable) events.push(event);
+  return events;
+}
+
+describe('completeStream', () => {
+  it('yields each event with its type and ends on response.completed', async () => {
+    const fetchMock = stream(sse(llmStream));
+    const events = await collect(speko().completeStream(params));
+    expect(events.map((e) => e.type)).toEqual(llmStream.map((f) => f.event));
+    expect(events[2]).toEqual({ type: 'response.text.delta', output_index: 0, delta: 'Hi' });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe('https://router.test/v1/llm/responses');
+    expect(JSON.parse(String(init?.body)).stream).toBe(true);
+    expect(new Headers(init?.headers).get('accept')).toBe('text/event-stream');
+  });
+
+  it('reads CRLF-delimited frames', async () => {
+    stream(sse(llmStream).replace(/\n/g, '\r\n'));
+    const events = await collect(speko().completeStream(params));
+    expect(events.at(-1)?.type).toBe('response.completed');
+  });
+
+  it('throws the error event as a SpekoApiError with the envelope fields', async () => {
+    stream(sse([llmStream[0]!, { event: 'error', data: routerError }]));
+    const error = await collect(speko().completeStream(params)).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SpekoApiError);
+    expect(error).toMatchObject({
+      code: 'insufficient_credit',
+      message: 'The organization has no credit left.',
+      hint: 'Top up the workspace balance.',
+      retryable: false,
+      requestId: 'req_1',
+    });
+  });
+
+  it('throws STREAM_TRUNCATED when the stream closes without response.completed', async () => {
+    stream(sse(llmStream.slice(0, 3)));
+    const error = await collect(speko().completeStream(params)).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: 'STREAM_TRUNCATED' });
+  });
+});
+
+describe('router errors', () => {
+  it('maps the router error envelope on a non-2xx response', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(Response.json(routerError, { status: 402 })),
+    );
+    const error = await speko().complete(params).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SpekoApiError);
+    expect(error).toMatchObject({ status: 402, code: 'insufficient_credit', requestId: 'req_1' });
+  });
+});
+
+describe('synthesize', () => {
+  it('returns the audio bytes and the route headers', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(new Uint8Array([1, 2, 3, 4]), {
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Speko-Provider': 'cartesia',
+            'Speko-Model': 'sonic-3',
+            'Speko-Region': 'eu-west-1',
+            'Speko-Request-ID': 'req_9',
+            'Speko-Attempt-ID': 'att_9',
+            'Speko-Usage-Characters': '5',
+          },
+        }),
+      ),
+    );
+    const result = await speko().synthesize('Hello', {
+      audio: { encoding: 'pcm_s16le', sample_rate_hz: 24000, channels: 1 },
+    });
+    expect(result).toEqual({
+      audio: new Uint8Array([1, 2, 3, 4]),
+      contentType: 'application/octet-stream',
+      provider: 'cartesia',
+      model: 'sonic-3',
+      region: 'eu-west-1',
+      requestId: 'req_9',
+      attemptId: 'att_9',
+      characters: 5,
+    });
+  });
+});
+
+describe('transcribe', () => {
+  it('refuses audio that is not a WAV before any request', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(speko().transcribe(new Uint8Array([0xff, 0xfb, 0x90, 0x00]))).rejects.toBeInstanceOf(
+      SpekoConfigError,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('hosts and keys', () => {
+  it('refuses a key without the sk_speko_ prefix', () => {
+    expect(() => new Speko({ apiKey: 'sk_live_abc', baseUrl: 'https://api.test' })).toThrow(SpekoConfigError);
+  });
+
+  it('sends cell calls to baseUrl and router calls to routerUrl, with the same key', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => Response.json([]));
+    vi.stubGlobal('fetch', fetchMock);
+    const client = speko();
+    await client.agents.list();
+    await client.complete(params).catch(() => undefined);
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual([
+      'https://api.test',
+      'https://router.test',
+    ]);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer sk_speko_test');
+    }
+  });
+
+  it('names the missing host on the first call and sends nothing', async () => {
+    vi.stubEnv('SPEKO_API_URL', '');
+    vi.stubEnv('SPEKO_ROUTER_URL', '');
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new Speko({ apiKey: 'sk_speko_test' });
+    await expect(client.agents.list()).rejects.toThrow(/SPEKO_API_URL/);
+    await expect(client.complete(params)).rejects.toThrow(/SPEKO_ROUTER_URL/);
+    expect(fetchMock).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
+  it('reads both hosts from the environment', async () => {
+    vi.stubEnv('SPEKO_API_URL', 'https://env-api.test');
+    vi.stubEnv('SPEKO_ROUTER_URL', 'https://env-router.test');
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => Response.json([]));
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new Speko({ apiKey: 'sk_speko_test' });
+    await client.agents.list();
+    await client.complete(params).catch(() => undefined);
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual([
+      'https://env-api.test',
+      'https://env-router.test',
+    ]);
+    vi.unstubAllEnvs();
+  });
+});

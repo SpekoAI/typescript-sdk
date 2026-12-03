@@ -4,11 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "lint": "biome ci .",
     "start": "tsx src/index.ts"
   },
   "dependencies": {
-    "@spekoai/sdk": "workspace:*"
+    "@spekoai/sdk": "next"
   },
   "devDependencies": {
     "tsx": "^4.22.2"
