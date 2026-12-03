@@ -62,16 +62,19 @@ export class HttpClient {
     if (!this.baseUrl) throw new SpekoConfigError(this.missingHostMessage);
     // Only an absolute http(s) URL: a relative one would resolve against a
     // browser page's origin and send the key there.
-    let protocol: string;
+    // The request is built from the parsed URL, never the raw string, so a
+    // malformed host cannot be re-read as relative by the fetch that sends it.
+    let parsed: URL | undefined;
     try {
-      protocol = new URL(this.baseUrl).protocol;
+      parsed = new URL(this.baseUrl);
     } catch {
-      protocol = '';
+      parsed = undefined;
     }
-    if (protocol !== 'https:' && protocol !== 'http:') {
+    const authority = /^https?:\/\/[^/?#]/i.test(this.baseUrl);
+    if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !parsed.host || !authority) {
       throw new SpekoConfigError(`Speko: the host must be an absolute http(s) URL, got "${this.baseUrl}".`);
     }
-    return `${this.baseUrl}${path}`;
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}${path}`;
   }
 
   async request<T>(
@@ -243,7 +246,8 @@ export class HttpClient {
     } finally {
       // Cancel the body, so a consumer that stops early (or a return at the
       // terminal event) closes the connection instead of leaving it running.
-      await reader?.cancel().catch(() => undefined);
+      // Not awaited: a cancel that never settles must not hold the iterator open.
+      reader?.cancel().catch(() => undefined);
       cleanup();
     }
   }

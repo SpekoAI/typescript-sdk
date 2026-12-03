@@ -223,3 +223,118 @@ describe('review round 1', () => {
     });
   });
 });
+
+describe('review round 2', () => {
+  const noFetch = () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  };
+
+  it.each([
+    [{ objective: 'cost' }],
+    [{ mode: 'Auto' }],
+    [{ mode: 'explicit', model: 'gpt-5.2' }],
+    [{ mode: 'explicit', model: '/gpt-5.2' }],
+  ])('refuses routing %j before any request', async (routing) => {
+    const fetchMock = noFetch();
+    const call = speko().complete({ ...params, routing } as unknown as Parameters<Speko['complete']>[0]);
+    await expect(call).rejects.toBeInstanceOf(SpekoConfigError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('accepts explicit routing with a provider or the provider/model form', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({}));
+    vi.stubGlobal('fetch', fetchMock);
+    await speko().complete({ ...params, routing: { mode: 'explicit', provider: 'openai', model: 'gpt-5.2' } });
+    await speko().complete({ ...params, routing: { mode: 'explicit', model: 'openai/gpt-5.2' } });
+    const routings = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).routing);
+    expect(routings).toEqual([
+      { mode: 'explicit', provider: 'openai', model: 'gpt-5.2' },
+      { mode: 'explicit', model: 'openai/gpt-5.2' },
+    ]);
+  });
+
+  it.each(['https:api.test', 'https:/api.test', 'http://'])('refuses the malformed host %s', async (routerUrl) => {
+    const fetchMock = noFetch();
+    const client = new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test', routerUrl });
+    await expect(client.complete(params)).rejects.toBeInstanceOf(SpekoConfigError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('projects input items, content parts and response_format onto their closed shapes', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}));
+    vi.stubGlobal('fetch', fetchMock);
+    const loose = {
+      input: [
+        { type: 'message', role: 'user', name: 'x', content: [{ type: 'text', text: 'Hi', cache: true }] },
+        { type: 'function_call', call_id: 'c1', name: 'f', arguments: '{}', id: 'stray' },
+        { type: 'function_result', call_id: 'c1', result: 'ok', is_error: true },
+      ],
+      max_output_tokens: 64,
+      response_format: { type: 'json_schema', name: 'out', schema: { type: 'object', extra: 1 }, other: 2 },
+    } as unknown as Parameters<Speko['complete']>[0];
+    await speko().complete(loose);
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body));
+    expect(body.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'Hi' }] },
+      { type: 'function_call', call_id: 'c1', name: 'f', arguments: '{}' },
+      { type: 'function_result', call_id: 'c1', result: 'ok' },
+    ]);
+    expect(body.response_format).toEqual({ type: 'json_schema', name: 'out', schema: { type: 'object', extra: 1 } });
+  });
+
+  it.each([
+    [{ stop_reason: 'done', usage: {} }],
+    [{ stop_reason: 'stop', usage: [] }],
+  ])('refuses the framed but invalid terminal event %j', async (data) => {
+    const frames = [...llmStream.slice(0, -1), { event: 'response.completed', schema: 'ResponseCompleted', data }];
+    stream(sse(frames as typeof llmStream));
+    await expect(collect(speko().completeStream(params))).rejects.toMatchObject({ code: 'STREAM_TRUNCATED' });
+  });
+
+  it('accepts an empty usage object on the terminal event', async () => {
+    const frames = [
+      ...llmStream.slice(0, -1),
+      { event: 'response.completed', schema: 'ResponseCompleted', data: { stop_reason: 'stop', usage: {} } },
+    ];
+    stream(sse(frames as typeof llmStream));
+    const events = await collect(speko().completeStream(params));
+    expect(events.at(-1)?.type).toBe('response.completed');
+  });
+
+  it('refuses array data on a known event', async () => {
+    stream('event: response.text.delta\ndata: [1]\n\n');
+    await expect(collect(speko().completeStream(params))).rejects.toMatchObject({ code: 'STREAM_MALFORMED' });
+  });
+
+  it('finishes the iterator even when the body cancel never settles', async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(sse(llmStream.slice(0, 1))));
+      },
+      cancel: () => new Promise<void>(() => undefined),
+    });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { status: 200 })));
+    let seen = 0;
+    for await (const event of speko().completeStream(params)) {
+      expect(event.type).toBe('response.created');
+      seen += 1;
+      break;
+    }
+    expect(seen).toBe(1);
+  });
+
+  it('sends no transcription options', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ text: '', route: {}, usage: {} }));
+    vi.stubGlobal('fetch', fetchMock);
+    const wav = new Uint8Array(44);
+    wav.set(new TextEncoder().encode('RIFF'), 0);
+    wav.set(new TextEncoder().encode('WAVE'), 8);
+    const loose = { language: 'en', keywords: ['Speko'], diarization: true } as unknown as Parameters<Speko['transcribe']>[1];
+    await speko().transcribe(wav, loose);
+    const form = fetchMock.mock.calls[0]![1]?.body as FormData;
+    expect(JSON.parse(await (form.get('request') as Blob).text())).toEqual({ language: 'en' });
+  });
+});

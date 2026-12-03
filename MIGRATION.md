@@ -23,13 +23,13 @@ Field names follow the router's wire (snake_case). Every call sends an `Idempote
 
 | 0.x | 1.0 |
 |---|---|
-| `transcribe(audio, { language, optimizeFor, region, ... })` took any container | `transcribe(wav, { language, routing, diarization, keywords, word_timestamps, translation, provider_options })`. Audio must be a PCM16 WAV, at most 7,200 s and 64 MiB. The SDK checks only the RIFF/WAVE signature before upload (`SpekoConfigError`); the router validates the codec. Result: `{ text, segments, words, translation, route, usage }` |
+| `transcribe(audio, { language, optimizeFor, region, ... })` took any container | `transcribe(wav, { language, routing })`. The router refuses transcription options (diarization, keywords, word timestamps, translation, provider options) on batch transcription today, so the SDK takes none. Audio must be a PCM16 WAV, at most 7,200 s and 64 MiB. The SDK checks only the RIFF/WAVE signature before upload (`SpekoConfigError`); the router validates the codec. Result: `{ text, segments, words, translation, route, usage }` |
 | `transcribeStream(...)` | Removed. Use `transcribe` on the clip |
 | `synthesize(text, { language })` returned the provider's native format | `synthesize(text, { audio: { encoding, sample_rate_hz, channels }, voice, language, routing, provider_options })`. `audio` is required and the router returns raw audio in exactly that format. Result: `{ audio, contentType, provider, model, region, requestId, attemptId, characters }` |
 | `synthesizeStream(...)` | Removed. Use `synthesize` |
 | `complete({ messages, intent, tools })` | `complete({ input, max_output_tokens, routing, tools, response_format, temperature, top_p })`. `input` items are `{ type: 'message', role, content: [{ type: 'text', text }] }`, `function_call` and `function_result`. `max_output_tokens` is required. Result: `{ id, route, output, stop_reason, usage }` |
 | `completeStream(...)` yielded legacy events | Yields the router's events with `type`: `response.created`, `response.item.added`, `response.text.delta`, `response.function_call_arguments.delta`, `response.item.completed`, `response.completed`. An `error` event throws `SpekoApiError`; a stream that closes without `response.completed` throws `STREAM_TRUNCATED` |
-| `intent`, `optimizeFor`, `region`, `constraints` | `routing`: `{ mode: 'auto', objective?, allow_providers?, deny_providers? }` or `{ mode: 'explicit', provider?, model }` (`model` may be `"provider/model"`). `mode` is required; the SDK sends only the chosen arm's fields |
+| `intent`, `optimizeFor`, `region`, `constraints` | `routing`: `{ mode: 'auto', objective?, allow_providers?, deny_providers? }` or `{ mode: 'explicit', provider, model }` (or `model: "provider/model"` without `provider`). `mode` is required; an unknown mode or a bare explicit model raises `SpekoConfigError` before the request; the SDK sends only the chosen arm's fields |
 
 ## Removed
 
@@ -50,7 +50,7 @@ Field names follow the router's wire (snake_case). Every call sends an `Idempote
 | `calls.blindTransfer` returned a transfer | Returns the `Call` |
 | `warmTransfer`, `completeWarmTransfer(id, transferId, params)`, `cancelWarmTransfer` | Return `WarmTransfer` (camelCase). `completeWarmTransfer` takes no params. `participantIdentity` and `outboundTrunkId` are gone |
 | `callbacks.list({ sourceSessionId })` sent `source_session_id` | Sends `sourceSessionId`; rows are camelCase `ScheduledCallback` |
-| `voice.dial` returned `callControlId` | Returns `{ sessionId, callId, roomName, status, to, from }` |
+| `voice.dial` returned `callControlId` | Returns `{ sessionId, callId, roomName, status, to, from }`. `intent.region` is gone: remove it, the cell refuses the extra key |
 | `voice.dial({ runMode: 's2s' })` was refused | Works. The call is refused with `REALTIME_UNAVAILABLE` while no worker runs realtime, `HANDOFF_UNAVAILABLE` with `handoff`, `CALL_BEHAVIOR_UNSUPPORTED` with answering-machine settings it cannot honour, and `FISH_LIVE3_PHONE_UNSUPPORTED` on a Fish Live 3 agent. A call lasts at most 3,600 s |
 | `phoneNumbers.list/get/update` | The new number row: no `source`, SIP or SMS fields; `setupStatus`, `monthlyPriceMicroUsd`, nullable `nextChargeAt` |
 | `phoneNumbers.searchAvailable` | `{ e164, country, locality, region, setupPriceMicroUsd, monthlyPriceMicroUsd, aboveStandardPrice, warm }`. Prices are micro-USD **strings** (`'1000000'` is $1). Adds `contains` |

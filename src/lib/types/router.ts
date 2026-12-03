@@ -17,14 +17,13 @@ export interface AutoRouting {
 }
 
 /**
- * One provider and model. `provider` may be omitted when `model` is the
+ * One provider and model. `provider` may be omitted only when `model` is the
  * combined `"provider/model"` form, e.g. `{ mode: 'explicit', model: 'openai/gpt-5.2' }`.
+ * A bare model without a provider is refused before the request.
  */
-export interface ExplicitRouting {
-  mode: 'explicit';
-  provider?: string;
-  model: string;
-}
+export type ExplicitRouting =
+  | { mode: 'explicit'; provider: string; model: string }
+  | { mode: 'explicit'; provider?: undefined; model: `${string}/${string}` };
 
 /**
  * How the router picks a provider: a tagged union on `mode`. Fields of the
@@ -71,18 +70,15 @@ export interface RouterCallOptions {
 
 // --- Transcription (POST /v1/stt/transcriptions) -----------------------------
 
+/**
+ * Batch transcription takes routing and a language only. The router refuses
+ * any transcription option (diarization, keywords, word timestamps,
+ * translation, provider options) on this route today, so the SDK offers none.
+ */
 export interface TranscribeOptions extends RouterCallOptions {
   routing?: Routing;
   /** Language hint (BCP-47). */
   language?: string;
-  diarization?: boolean;
-  /** Only `false` is accepted on batch transcription. */
-  language_identification?: false;
-  keywords?: string[];
-  noise_reduction?: boolean;
-  word_timestamps?: boolean;
-  translation?: { target_language: string };
-  provider_options?: ProviderOptions;
 }
 
 export interface TranscriptWord {

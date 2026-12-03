@@ -139,18 +139,15 @@ describe('router requests follow the relayapi spec', () => {
 
   it('sends the TranscriptionRequest part first, then the audio', async () => {
     const fetchMock = capture(Response.json(router.transcription));
-    const result = await speko().transcribe(router.emptyWav(), {
-      language: 'en',
-      diarization: true,
-      keywords: ['Speko'],
-    });
+    const result = await speko().transcribe(router.emptyWav(), { language: 'en' });
     expect(result).toEqual(router.transcription);
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(String(url)).toBe('https://router.test/v1/stt/transcriptions');
     const form = init?.body as FormData;
     expect([...form.keys()]).toEqual(['request', 'audio']);
     const request = JSON.parse(await (form.get('request') as Blob).text());
-    expect(request).toEqual({ language: 'en', options: { diarization: true, keywords: ['Speko'] } });
+    // The router refuses any transcription option on this route, so none is sent.
+    expect(request).toEqual({ language: 'en' });
     expect(validate(request, named('TranscriptionRequest'))).toEqual([]);
     expect(headersOf(init).get('idempotency-key')).toBeTruthy();
     expect(headersOf(init).get('content-type')).toBeNull();

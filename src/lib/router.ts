@@ -1,10 +1,12 @@
 import { SpekoApiError, SpekoConfigError } from './errors.js';
 import { parseErrorJson, type HttpClient } from './http.js';
 import type {
+  AutoRouting,
   CompleteParams,
   Routing,
   CompleteResult,
   CompleteStreamEvent,
+  InputItem,
   RouterCallOptions,
   SynthesizeOptions,
   SynthesizeResult,
@@ -43,12 +45,6 @@ export class RouterCalls {
     const request: Record<string, unknown> = {};
     if (routing) request['routing'] = routingWire(routing);
     if (language) request['language'] = language;
-    // Only the contract's STTOptions keys: the router refuses unknown fields.
-    const features: Record<string, unknown> = {};
-    for (const key of STT_OPTION_KEYS) {
-      if (options[key] !== undefined) features[key] = options[key];
-    }
-    if (Object.keys(features).length > 0) request['options'] = features;
 
     const form = new FormData();
     // Part order matters: the router hashes `request`, then `audio`.
@@ -135,7 +131,7 @@ export class RouterCalls {
         throw new SpekoApiError(message, 0, code, details);
       }
       if (!STREAM_EVENTS.has(frame.event)) continue;
-      if (typeof frame.data !== 'object' || frame.data === null) {
+      if (!isPlainObject(frame.data)) {
         throw new SpekoApiError(`Malformed ${frame.event} event in the response stream`, 0, 'STREAM_MALFORMED');
       }
       const event = { ...(frame.data as object), type: frame.event } as CompleteStreamEvent;
@@ -143,7 +139,7 @@ export class RouterCalls {
         // The terminal event must carry the stop reason and usage; anything
         // less is a stream cut inside its last frame, not a finished answer.
         const data = frame.data as { stop_reason?: unknown; usage?: unknown };
-        if (typeof data.stop_reason !== 'string' || typeof data.usage !== 'object' || data.usage === null) {
+        if (typeof data.stop_reason !== 'string' || !STOP_REASONS.has(data.stop_reason) || !isPlainObject(data.usage)) {
           throw new SpekoApiError('The response stream ended with an incomplete response.completed', 0, 'STREAM_TRUNCATED');
         }
         yield event;
@@ -159,29 +155,58 @@ export class RouterCalls {
   }
 }
 
-const STT_OPTION_KEYS = ["diarization","language_identification","keywords","noise_reduction","word_timestamps","translation","provider_options"] as const;
+const STOP_REASONS = new Set(['stop', 'max_output_tokens', 'tool_call']);
 
-/** The fields of the chosen routing arm only: the router rejects cross-arm fields. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function nonBlank(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+/**
+ * The fields of the chosen routing arm only: the router rejects cross-arm
+ * fields. An unknown mode, or explicit routing without a provider (given, or
+ * as the `"provider/model"` prefix), is refused here, before anything is
+ * billed under a routing the caller did not mean.
+ */
 export function routingWire(routing: Routing): Record<string, unknown> {
-  if (routing.mode === 'explicit') {
+  const loose = routing as { mode?: unknown; provider?: unknown; model?: unknown };
+  if (loose.mode === 'explicit') {
+    const model = loose.model;
+    const slash = typeof model === 'string' ? model.indexOf('/') : -1;
+    const combined =
+      slash > 0 && nonBlank((model as string).slice(0, slash)) && nonBlank((model as string).slice(slash + 1));
+    if (!nonBlank(model) || (!nonBlank(loose.provider) && !combined)) {
+      throw new SpekoConfigError(
+        'Speko: explicit routing needs a provider and a model: { mode: "explicit", provider, model } or model "provider/model".',
+      );
+    }
     return {
       mode: 'explicit',
-      ...(routing.provider !== undefined && { provider: routing.provider }),
-      model: routing.model,
+      ...(loose.provider !== undefined && { provider: loose.provider }),
+      model,
     };
   }
+  if (loose.mode !== 'auto') {
+    throw new SpekoConfigError(
+      `Speko: routing mode must be "auto" or "explicit", got ${JSON.stringify(loose.mode)}. Omit routing for the default.`,
+    );
+  }
+  const auto = routing as AutoRouting;
   return {
     mode: 'auto',
-    ...(routing.objective !== undefined && { objective: routing.objective }),
-    ...(routing.allow_providers !== undefined && { allow_providers: routing.allow_providers }),
-    ...(routing.deny_providers !== undefined && { deny_providers: routing.deny_providers }),
+    ...(auto.objective !== undefined && { objective: auto.objective }),
+    ...(auto.allow_providers !== undefined && { allow_providers: auto.allow_providers }),
+    ...(auto.deny_providers !== undefined && { deny_providers: auto.deny_providers }),
   };
 }
 
 /** The LLMRequest fields only (it is a closed object), without `stream`. */
 function llmBody(params: CompleteParams): Record<string, unknown> {
   return {
-    input: params.input,
+    input: params.input.map(inputItemWire),
     max_output_tokens: params.max_output_tokens,
     ...(params.routing !== undefined && { routing: routingWire(params.routing) }),
     ...(params.tools !== undefined && {
@@ -191,10 +216,42 @@ function llmBody(params: CompleteParams): Record<string, unknown> {
         ...(tool.parameters !== undefined && { parameters: tool.parameters }),
       })),
     }),
-    ...(params.response_format !== undefined && { response_format: params.response_format }),
+    ...(params.response_format !== undefined && {
+      response_format: {
+        type: params.response_format.type,
+        name: params.response_format.name,
+        // The schema itself is the caller's JSON Schema and is sent as is.
+        schema: params.response_format.schema,
+        ...(params.response_format.strict !== undefined && { strict: params.response_format.strict }),
+      },
+    }),
     ...(params.temperature !== undefined && { temperature: params.temperature }),
     ...(params.top_p !== undefined && { top_p: params.top_p }),
   };
+}
+
+/** An input item's own fields only: every item arm is a closed object. */
+function inputItemWire(item: InputItem): Record<string, unknown> {
+  switch (item.type) {
+    case 'message':
+      return {
+        type: 'message',
+        role: item.role,
+        content: item.content.map((part) => ({ type: part.type, text: part.text })),
+      };
+    case 'function_call':
+      return { type: 'function_call', call_id: item.call_id, name: item.name, arguments: item.arguments };
+    case 'function_result':
+      return {
+        type: 'function_result',
+        call_id: item.call_id,
+        ...(item.result !== undefined && { result: item.result }),
+      };
+    default:
+      throw new SpekoConfigError(
+        `Speko: unknown input item type ${JSON.stringify((item as { type?: unknown }).type)}`,
+      );
+  }
 }
 
 function idempotency(key: RouterCallOptions['idempotencyKey']): Record<string, string> {

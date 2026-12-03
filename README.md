@@ -82,6 +82,9 @@ only for a new, separately decided purchase (for example after an order ends
 
 ```ts
 const [number] = await speko.phoneNumbers.searchAvailable({ country: 'US', areaCode: '415' });
+// One key per intended order. Save it with the order intent before the first
+// attempt, and read the saved key back when retrying after a timeout.
+const orderKey = savedIntent.idempotencyKey ?? (savedIntent.idempotencyKey = crypto.randomUUID());
 let order = await speko.phoneNumbers.create(
   {
     e164: number.e164,
@@ -89,7 +92,7 @@ let order = await speko.phoneNumbers.create(
     expectedSetupPriceMicroUsd: number.setupPriceMicroUsd,
     expectedMonthlyPriceMicroUsd: number.monthlyPriceMicroUsd,
   },
-  { idempotencyKey: orderKey }, // crypto.randomUUID(), saved before the first attempt
+  { idempotencyKey: orderKey },
 );
 while (order.status === 'pending') {
   await new Promise((r) => setTimeout(r, 2000));
@@ -184,8 +187,9 @@ Two things differ from Telnyx and will bite if you assume otherwise:
 Errors carry stable codes on `SpekoApiError.code`, exported as
 `VOICE_ERROR_CODES` so you can branch without string-matching prose.
 
-> `speko.voice.dial(...)` is a different thing and is unchanged: it dials an
-> **AI agent** out over the same telephony gateway.
+> `speko.voice.dial(...)` is a different thing: it dials an **AI agent** out
+> over the same telephony gateway. In 1.0 it returns `{ sessionId, callId, ... }`
+> and its `intent` no longer takes `region` (see MIGRATION.md).
 
 ## Listen to a live call
 
