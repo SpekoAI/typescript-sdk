@@ -99,9 +99,13 @@ export class Calls {
    * every leg. Resolves with `status: 'ending'` once teardown is requested,
    * `status: 'already_ended'` if the call was over, or `status: 'ended'` when
    * there was nothing to tear down.
+   *
+   * Takes the session id (`sessionId` from `voice.dial` or `calls.get`), not
+   * the telephony `callId`: the cell ends sessions and answers 404 for a
+   * telephony id, which would leave the call running.
    */
-  end(callId: string): Promise<EndCallResult> {
-    return this.http.post<EndCallResult>(`/v1/calls/${encodeURIComponent(callId)}/end`, {});
+  end(sessionId: string): Promise<EndCallResult> {
+    return this.http.post<EndCallResult>(`/v1/calls/${encodeURIComponent(sessionId)}/end`, {});
   }
 
   /**
