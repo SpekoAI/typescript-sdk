@@ -60,6 +60,17 @@ export class HttpClient {
 
   private url(path: string): string {
     if (!this.baseUrl) throw new SpekoConfigError(this.missingHostMessage);
+    // Only an absolute http(s) URL: a relative one would resolve against a
+    // browser page's origin and send the key there.
+    let protocol: string;
+    try {
+      protocol = new URL(this.baseUrl).protocol;
+    } catch {
+      protocol = '';
+    }
+    if (protocol !== 'https:' && protocol !== 'http:') {
+      throw new SpekoConfigError(`Speko: the host must be an absolute http(s) URL, got "${this.baseUrl}".`);
+    }
     return `${this.baseUrl}${path}`;
   }
 
@@ -227,13 +238,12 @@ export class HttpClient {
         }
       }
 
-      buffer += decoder.decode();
-      const events = drainSseEvents(buffer + '\n\n');
-      for (const event of events.items) {
-        yield event;
-      }
+      // A frame not closed by a blank line before EOF is incomplete (the
+      // connection dropped inside it). Per the SSE rules it is discarded.
     } finally {
-      reader?.releaseLock();
+      // Cancel the body, so a consumer that stops early (or a return at the
+      // terminal event) closes the connection instead of leaving it running.
+      await reader?.cancel().catch(() => undefined);
       cleanup();
     }
   }

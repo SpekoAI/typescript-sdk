@@ -9,7 +9,7 @@ Guidance for AI coding agents working with `@spekoai/sdk`.
 ## Install
 
 ```bash
-npm install @spekoai/sdk
+npm install @spekoai/sdk@next
 ```
 
 ## Quickstart

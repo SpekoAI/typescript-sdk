@@ -23,13 +23,13 @@ Field names follow the router's wire (snake_case). Every call sends an `Idempote
 
 | 0.x | 1.0 |
 |---|---|
-| `transcribe(audio, { language, optimizeFor, region, ... })` took any container | `transcribe(wav, { language, routing, diarization, keywords, word_timestamps, translation, provider_options })`. Audio must be a PCM16 WAV (RIFF/WAVE), at most 7,200 s and 64 MiB; other input throws `SpekoConfigError` before upload. Result: `{ text, segments, words, translation, route, usage }` |
+| `transcribe(audio, { language, optimizeFor, region, ... })` took any container | `transcribe(wav, { language, routing, diarization, keywords, word_timestamps, translation, provider_options })`. Audio must be a PCM16 WAV, at most 7,200 s and 64 MiB. The SDK checks only the RIFF/WAVE signature before upload (`SpekoConfigError`); the router validates the codec. Result: `{ text, segments, words, translation, route, usage }` |
 | `transcribeStream(...)` | Removed. Use `transcribe` on the clip |
 | `synthesize(text, { language })` returned the provider's native format | `synthesize(text, { audio: { encoding, sample_rate_hz, channels }, voice, language, routing, provider_options })`. `audio` is required and the router returns raw audio in exactly that format. Result: `{ audio, contentType, provider, model, region, requestId, attemptId, characters }` |
 | `synthesizeStream(...)` | Removed. Use `synthesize` |
 | `complete({ messages, intent, tools })` | `complete({ input, max_output_tokens, routing, tools, response_format, temperature, top_p })`. `input` items are `{ type: 'message', role, content: [{ type: 'text', text }] }`, `function_call` and `function_result`. `max_output_tokens` is required. Result: `{ id, route, output, stop_reason, usage }` |
 | `completeStream(...)` yielded legacy events | Yields the router's events with `type`: `response.created`, `response.item.added`, `response.text.delta`, `response.function_call_arguments.delta`, `response.item.completed`, `response.completed`. An `error` event throws `SpekoApiError`; a stream that closes without `response.completed` throws `STREAM_TRUNCATED` |
-| `intent`, `optimizeFor`, `region`, `constraints` | `routing: { mode: 'auto' \| 'explicit', objective, allow_providers, deny_providers, provider, model }` |
+| `intent`, `optimizeFor`, `region`, `constraints` | `routing`: `{ mode: 'auto', objective?, allow_providers?, deny_providers? }` or `{ mode: 'explicit', provider?, model }` (`model` may be `"provider/model"`). `mode` is required; the SDK sends only the chosen arm's fields |
 
 ## Removed
 
@@ -54,7 +54,7 @@ Field names follow the router's wire (snake_case). Every call sends an `Idempote
 | `voice.dial({ runMode: 's2s' })` was refused | Works. The call is refused with `REALTIME_UNAVAILABLE` while no worker runs realtime, `HANDOFF_UNAVAILABLE` with `handoff`, `CALL_BEHAVIOR_UNSUPPORTED` with answering-machine settings it cannot honour, and `FISH_LIVE3_PHONE_UNSUPPORTED` on a Fish Live 3 agent. A call lasts at most 3,600 s |
 | `phoneNumbers.list/get/update` | The new number row: no `source`, SIP or SMS fields; `setupStatus`, `monthlyPriceMicroUsd`, nullable `nextChargeAt` |
 | `phoneNumbers.searchAvailable` | `{ e164, country, locality, region, setupPriceMicroUsd, monthlyPriceMicroUsd, aboveStandardPrice, warm }`. Prices are micro-USD **strings** (`'1000000'` is $1). Adds `contains` |
-| `phoneNumbers.create(params)` returned the number | Returns a `PhoneNumberOrder` (`pending`, `completed` or `failed`). Pass `expectedSetupPriceMicroUsd` and `expectedMonthlyPriceMicroUsd` from the search result so the order fails instead of charging a changed price, and `{ idempotencyKey }` so a retry cannot buy twice. Follow a pending order with `getOrder(id)`; `listOrders()` lists them |
+| `phoneNumbers.create(params)` returned the number | Returns a `PhoneNumberOrder` (`pending`, `completed` or `failed`). Pass `expectedSetupPriceMicroUsd` and `expectedMonthlyPriceMicroUsd` from the search result (a quote above them is refused with HTTP 409 before any order exists), and `{ idempotencyKey }`, minted once per intended order, so a retry cannot buy twice. Follow a pending order with `getOrder(id)`; `listOrders()` lists them |
 | `phoneNumbers.importSipTrunk` | `importNumber({ e164, agentId })` returns a `PbxNumber` |
 | `phoneNumbers.getKyb` | No `prefill`; adds `submissionMode`, `complianceHold`, `declarationPrefill` |
 | `usage.get` | No `minutesCost`, `addOnCost`, `minutesBilledSeconds` or `chargeKind` |

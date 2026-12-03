@@ -10,8 +10,8 @@ A minimal example of `@spekoai/sdk` 1.x: `transcribe`, `complete` and
 cd examples/quickstart-node
 npm install
 SPEKO_API_KEY=sk_speko_... \
-SPEKO_API_URL=<your API host> \
-SPEKO_ROUTER_URL=<your router host> \
+SPEKO_API_URL='https://your-api-host' \
+SPEKO_ROUTER_URL='https://your-router-host' \
 npx tsx src/index.ts
 ```
 

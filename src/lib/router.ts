@@ -2,6 +2,7 @@ import { SpekoApiError, SpekoConfigError } from './errors.js';
 import { parseErrorJson, type HttpClient } from './http.js';
 import type {
   CompleteParams,
+  Routing,
   CompleteResult,
   CompleteStreamEvent,
   RouterCallOptions,
@@ -38,10 +39,15 @@ export class RouterCalls {
         'Speko: transcribe takes a PCM16 WAV clip (RIFF/WAVE). Convert other formats before sending.',
       );
     }
-    const { idempotencyKey, signal, routing, language, ...features } = options;
+    const { idempotencyKey, signal, routing, language } = options;
     const request: Record<string, unknown> = {};
-    if (routing) request['routing'] = routing;
+    if (routing) request['routing'] = routingWire(routing);
     if (language) request['language'] = language;
+    // Only the contract's STTOptions keys: the router refuses unknown fields.
+    const features: Record<string, unknown> = {};
+    for (const key of STT_OPTION_KEYS) {
+      if (options[key] !== undefined) features[key] = options[key];
+    }
     if (Object.keys(features).length > 0) request['options'] = features;
 
     const form = new FormData();
@@ -51,7 +57,7 @@ export class RouterCalls {
       new Blob([JSON.stringify(request)], { type: 'application/json' }),
       'request.json',
     );
-    form.append('audio', new Blob([audio as Uint8Array<ArrayBuffer>], { type: 'audio/wav' }), 'audio.wav');
+    form.append('audio', new Blob([audio as Uint8Array<ArrayBuffer>], { type: 'application/octet-stream' }), 'audio.wav');
 
     const { body } = await this.http.postMultipart<TranscribeResult>(
       '/v1/stt/transcriptions',
@@ -65,8 +71,15 @@ export class RouterCalls {
   /** `POST /v1/tts/speech`: raw audio in the requested format. */
   async synthesize(text: string, options: SynthesizeOptions): Promise<SynthesizeResult> {
     const { idempotencyKey, signal, audio, routing, voice, language, provider_options } = options;
-    const body: Record<string, unknown> = { input: text, audio };
-    if (routing) body['routing'] = routing;
+    const body: Record<string, unknown> = {
+      input: text,
+      audio: {
+        encoding: audio.encoding,
+        sample_rate_hz: audio.sample_rate_hz,
+        channels: audio.channels,
+      },
+    };
+    if (routing) body['routing'] = routingWire(routing);
     if (voice) body['voice'] = voice;
     if (language) body['language'] = language;
     if (provider_options) body['options'] = { provider_options };
@@ -93,10 +106,10 @@ export class RouterCalls {
 
   /** `POST /v1/llm/responses` as one JSON body. */
   complete(params: CompleteParams): Promise<CompleteResult> {
-    const { idempotencyKey, signal, ...body } = params;
+    const { idempotencyKey, signal } = params;
     return this.http.post<CompleteResult>(
       '/v1/llm/responses',
-      { ...body, stream: false },
+      { ...llmBody(params), stream: false },
       signal,
       idempotency(idempotencyKey),
     );
@@ -108,11 +121,11 @@ export class RouterCalls {
    * `response.completed` (a truncated stream).
    */
   async *completeStream(params: CompleteParams): AsyncIterableIterator<CompleteStreamEvent> {
-    const { idempotencyKey, signal, ...body } = params;
+    const { idempotencyKey, signal } = params;
     const frames = this.http.requestSse(
       'POST',
       '/v1/llm/responses',
-      { ...body, stream: true },
+      { ...llmBody(params), stream: true },
       signal,
       { ...idempotency(idempotencyKey), Accept: 'text/event-stream' },
     );
@@ -122,9 +135,21 @@ export class RouterCalls {
         throw new SpekoApiError(message, 0, code, details);
       }
       if (!STREAM_EVENTS.has(frame.event)) continue;
+      if (typeof frame.data !== 'object' || frame.data === null) {
+        throw new SpekoApiError(`Malformed ${frame.event} event in the response stream`, 0, 'STREAM_MALFORMED');
+      }
       const event = { ...(frame.data as object), type: frame.event } as CompleteStreamEvent;
+      if (event.type === 'response.completed') {
+        // The terminal event must carry the stop reason and usage; anything
+        // less is a stream cut inside its last frame, not a finished answer.
+        const data = frame.data as { stop_reason?: unknown; usage?: unknown };
+        if (typeof data.stop_reason !== 'string' || typeof data.usage !== 'object' || data.usage === null) {
+          throw new SpekoApiError('The response stream ended with an incomplete response.completed', 0, 'STREAM_TRUNCATED');
+        }
+        yield event;
+        return;
+      }
       yield event;
-      if (event.type === 'response.completed') return;
     }
     throw new SpekoApiError(
       'The response stream ended without response.completed',
@@ -132,6 +157,44 @@ export class RouterCalls {
       'STREAM_TRUNCATED',
     );
   }
+}
+
+const STT_OPTION_KEYS = ["diarization","language_identification","keywords","noise_reduction","word_timestamps","translation","provider_options"] as const;
+
+/** The fields of the chosen routing arm only: the router rejects cross-arm fields. */
+export function routingWire(routing: Routing): Record<string, unknown> {
+  if (routing.mode === 'explicit') {
+    return {
+      mode: 'explicit',
+      ...(routing.provider !== undefined && { provider: routing.provider }),
+      model: routing.model,
+    };
+  }
+  return {
+    mode: 'auto',
+    ...(routing.objective !== undefined && { objective: routing.objective }),
+    ...(routing.allow_providers !== undefined && { allow_providers: routing.allow_providers }),
+    ...(routing.deny_providers !== undefined && { deny_providers: routing.deny_providers }),
+  };
+}
+
+/** The LLMRequest fields only (it is a closed object), without `stream`. */
+function llmBody(params: CompleteParams): Record<string, unknown> {
+  return {
+    input: params.input,
+    max_output_tokens: params.max_output_tokens,
+    ...(params.routing !== undefined && { routing: routingWire(params.routing) }),
+    ...(params.tools !== undefined && {
+      tools: params.tools.map((tool) => ({
+        name: tool.name,
+        ...(tool.description !== undefined && { description: tool.description }),
+        ...(tool.parameters !== undefined && { parameters: tool.parameters }),
+      })),
+    }),
+    ...(params.response_format !== undefined && { response_format: params.response_format }),
+    ...(params.temperature !== undefined && { temperature: params.temperature }),
+    ...(params.top_p !== undefined && { top_p: params.top_p }),
+  };
 }
 
 function idempotency(key: RouterCallOptions['idempotencyKey']): Record<string, string> {

@@ -99,17 +99,13 @@ export interface CreditLedgerQueryParams {
 /** Optimization preset that biases the router's weighted score. */
 export type OptimizeFor = 'balanced' | 'accuracy' | 'latency' | 'cost';
 
-/** Routing intent passed to the proxy primitives. */
+/**
+ * The `intent` of `voice.dial`. The cell accepts exactly these two fields and
+ * refuses any other (the legacy `region` override is gone).
+ */
 export interface RoutingIntent {
   /** BCP-47 language tag, e.g. "en" or "es-MX". */
   language: string;
-  /**
-   * Region to rank streaming providers in (e.g. `"us-east4"`, `"eu-west1"`).
-   * Defaults to `"global"` on the server, which surfaces region-agnostic
-   * (batch) benchmark rows. Set this when latency to a specific
-   * geography matters — STT/TTS rankings differ per region.
-   */
-  region?: string;
   optimizeFor?: OptimizeFor;
 }
 
@@ -677,7 +673,7 @@ export type PhoneNumberKybSubmitParams =
       businessProfile: PhoneNumberKybBusinessProfile;
       authorizedRepresentative: PhoneNumberKybAuthorizedRepresentative;
       attestationAccepted: true;
-      attestationVersion?: string;
+      attestationVersion: string;
     };
 
 export interface PhoneNumberKybSubmission {

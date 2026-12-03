@@ -6,7 +6,7 @@ Speko is a voice agent platform for business phone calls: teams build, test, run
 
 | | |
 |---|---|
-| Install | `npm install @spekoai/sdk` |
+| Install | `npm install @spekoai/sdk@next` |
 | Docs | https://docs.speko.ai/sdk |
 | Site | https://speko.com |
 | Benchmarks | https://speko.com/benchmarks |
@@ -14,9 +14,9 @@ Speko is a voice agent platform for business phone calls: teams build, test, run
 ## Installation
 
 ```bash
-npm install @spekoai/sdk
+npm install @spekoai/sdk@next
 # or
-pnpm add @spekoai/sdk
+pnpm add @spekoai/sdk@next
 ```
 
 ## Quickstart
@@ -72,9 +72,13 @@ const second = await speko.complete({ input, tools, max_output_tokens: 256 });
 
 ## Buying a phone number
 
-`phoneNumbers.create` places an order. Pass the prices from the search result,
-so the order fails instead of charging a changed price, and an idempotency key,
-so a retry cannot buy twice:
+`phoneNumbers.create` places an order. Pass the prices from the search result:
+if the quote now exceeds them, the call is refused with HTTP 409 before any
+order exists (search again for a fresh quote). Pass an idempotency key minted
+once per intended order and stored with it: retrying with the same key and body
+after a timeout returns the same order instead of buying twice. Mint a new key
+only for a new, separately decided purchase (for example after an order ends
+`failed`):
 
 ```ts
 const [number] = await speko.phoneNumbers.searchAvailable({ country: 'US', areaCode: '415' });
@@ -85,7 +89,7 @@ let order = await speko.phoneNumbers.create(
     expectedSetupPriceMicroUsd: number.setupPriceMicroUsd,
     expectedMonthlyPriceMicroUsd: number.monthlyPriceMicroUsd,
   },
-  { idempotencyKey: `buy-${number.e164}` },
+  { idempotencyKey: orderKey }, // crypto.randomUUID(), saved before the first attempt
 );
 while (order.status === 'pending') {
   await new Promise((r) => setTimeout(r, 2000));

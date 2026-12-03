@@ -6,15 +6,32 @@
 export type RoutingMode = 'auto' | 'explicit';
 export type RoutingObjective = 'balanced' | 'quality' | 'latency' | 'cost';
 
-/** Omitted entirely, routing means `{mode: 'auto', objective: 'balanced'}`. */
-export interface Routing {
-  mode?: RoutingMode;
+/** The router ranks candidates. An omitted `objective` means `balanced`. */
+export interface AutoRouting {
+  mode: 'auto';
   objective?: RoutingObjective;
+  /** Only these providers. Ids must not be blank. */
   allow_providers?: string[];
+  /** Never these providers. Ids must not be blank. */
   deny_providers?: string[];
-  provider?: string;
-  model?: string;
 }
+
+/**
+ * One provider and model. `provider` may be omitted when `model` is the
+ * combined `"provider/model"` form, e.g. `{ mode: 'explicit', model: 'openai/gpt-5.2' }`.
+ */
+export interface ExplicitRouting {
+  mode: 'explicit';
+  provider?: string;
+  model: string;
+}
+
+/**
+ * How the router picks a provider: a tagged union on `mode`. Fields of the
+ * other arm are rejected by the router, so the SDK sends only the fields of
+ * the chosen arm. Omitted entirely, routing means `{mode: 'auto', objective: 'balanced'}`.
+ */
+export type Routing = AutoRouting | ExplicitRouting;
 
 /** Where the router sent the request. */
 export interface Route {

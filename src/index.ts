@@ -189,6 +189,8 @@ export type {
   Route,
   RouterCallOptions,
   RouterUsage,
+  AutoRouting,
+  ExplicitRouting,
   Routing,
   RoutingMode,
   RoutingObjective,

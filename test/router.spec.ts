@@ -168,3 +168,58 @@ describe('hosts and keys', () => {
     vi.unstubAllEnvs();
   });
 });
+
+describe('review round 1', () => {
+  it('throws STREAM_TRUNCATED when the connection drops inside the final frame', async () => {
+    const body = sse(llmStream);
+    // Keep the terminal event name and half its JSON, with no closing blank line.
+    const cut = body.slice(0, body.lastIndexOf('response.completed') + 40);
+    stream(cut);
+    const error = await collect(speko().completeStream(params)).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: 'STREAM_TRUNCATED' });
+  });
+
+  it('cancels the response body when the consumer stops early', async () => {
+    const cancel = vi.fn();
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        // The first event only; the stream then stays open, like a long generation.
+        controller.enqueue(encoder.encode(sse(llmStream.slice(0, 1))));
+      },
+      cancel,
+    });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { status: 200 })));
+    for await (const event of speko().completeStream(params)) {
+      expect(event.type).toBe('response.created');
+      break;
+    }
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it('refuses a relative host before sending the key anywhere', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test', routerUrl: '/router' });
+    await expect(client.complete(params)).rejects.toBeInstanceOf(SpekoConfigError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends only the chosen routing arm and the LLMRequest fields', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}));
+    vi.stubGlobal('fetch', fetchMock);
+    const loose = {
+      ...params,
+      routing: { mode: 'explicit', model: 'openai/gpt-5.2', objective: 'cost', allow_providers: [] },
+      extra: true,
+    } as unknown as Parameters<Speko['complete']>[0];
+    await speko().complete(loose);
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body));
+    expect(body).toEqual({
+      input: params.input,
+      max_output_tokens: 64,
+      routing: { mode: 'explicit', model: 'openai/gpt-5.2' },
+      stream: false,
+    });
+  });
+});

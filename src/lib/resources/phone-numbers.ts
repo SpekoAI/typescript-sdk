@@ -119,8 +119,11 @@ export class PhoneNumbers {
   }
 
   /**
-   * Submit a business declaration for asynchronous review. A current minimal
-   * declaration enables purchasing immediately; the legacy full profile remains accepted.
+   * Submit a business declaration for review; the submission starts as
+   * `submitted`. Purchasing opens once it is approved, with the current
+   * `attestationVersion` (from `getKyb()`) and no access hold. Both the
+   * minimal declaration and the legacy full profile need `attestationVersion`;
+   * a stale one is refused with 409.
    */
   submitKyb(params: PhoneNumberKybSubmitParams): Promise<PhoneNumberKybSubmission> {
     return this.http.post<PhoneNumberKybSubmission>('/v1/phone-numbers/kyb/submit', params);
