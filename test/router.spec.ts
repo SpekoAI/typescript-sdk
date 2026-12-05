@@ -206,6 +206,18 @@ describe('review round 1', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('refuses a host whose authority the URL parser would rewrite, on both hosts, before any request', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    for (const host of ['https:///relay', 'https:/\\relay', 'https:\\\\relay', 'https:\t//relay', 'https://\nrelay', 'https://relay.test\\@evil.test']) {
+      const router = new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test', routerUrl: host });
+      await expect(router.complete(params), host).rejects.toBeInstanceOf(SpekoConfigError);
+      const api = new Speko({ apiKey: 'sk_speko_test', baseUrl: host, routerUrl: 'https://router.test' });
+      await expect(api.agents.list(), host).rejects.toBeInstanceOf(SpekoConfigError);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('sends only the chosen routing arm and the LLMRequest fields', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}));
     vi.stubGlobal('fetch', fetchMock);
