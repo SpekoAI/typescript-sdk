@@ -70,7 +70,10 @@ export class HttpClient {
     } catch {
       parsed = undefined;
     }
-    const authority = /^https?:\/\/[^/?#]/i.test(this.baseUrl);
+    // Backslashes, whitespace and control characters are separators or are
+    // dropped by the parser ("https:/\\host", "https:\t//host"), so they could
+    // hide an empty authority and move the key to a host the string does not show.
+    const authority = /^https?:\/\/[^/?#]/i.test(this.baseUrl) && !/[\\\s\x00-\x1f\x7f]/.test(this.baseUrl);
     if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !parsed.host || !authority) {
       throw new SpekoConfigError(`Speko: the host must be an absolute http(s) URL, got "${this.baseUrl}".`);
     }
