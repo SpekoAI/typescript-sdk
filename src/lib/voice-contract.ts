@@ -59,7 +59,7 @@ export type CallLegStatus = 'initiating' | 'ringing' | 'active' | 'held' | 'ende
 
 /**
  * What is on the far end of a leg. `browser` is a human on the WebRTC
- * softphone, `pstn` a phone reached over SIP, `agent` a Speko AI worker — which
+ * softphone, `pstn` a phone reached over SIP, `agent` a Speko agent worker — which
  * is what makes escalating an AI call to a human an ordinary bridge rather than
  * a special case.
  */
