@@ -987,7 +987,7 @@ export interface PhoneNumberRow {
   billingSuspendedAt?: string | null;
   /** Compliance-only suspension for Speko-managed numbers. */
   complianceSuspendedAt?: string | null;
-  suspensionReason?: 'billing' | 'compliance' | null;
+  suspensionReason?: 'billing' | 'compliance' | 'plan' | null;
   createdAt: string;
   updatedAt: string;
 }
