@@ -139,6 +139,11 @@ export interface SynthesizeResult {
   characters: number | null;
 }
 
+export interface SynthesizeStreamResult extends Omit<SynthesizeResult, 'audio'>, AsyncIterable<Uint8Array> {
+  /** Close a response you do not intend to consume. */
+  close(): void;
+}
+
 // --- LLM (POST /v1/llm/responses) ---------------------------------------------
 
 export interface ContentPart {

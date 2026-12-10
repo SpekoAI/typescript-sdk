@@ -21,6 +21,7 @@ import type {
   CompleteStreamEvent,
   SynthesizeOptions,
   SynthesizeResult,
+  SynthesizeStreamResult,
   TranscribeOptions,
   TranscribeResult,
 } from './types/router.js';
@@ -137,6 +138,11 @@ export class Speko {
    */
   synthesize(text: string, options: SynthesizeOptions): Promise<SynthesizeResult> {
     return this.router.synthesize(text, options);
+  }
+
+  /** Stream raw audio and expose response metadata when the headers arrive. */
+  synthesizeStream(text: string, options: SynthesizeOptions): Promise<SynthesizeStreamResult> {
+    return this.router.synthesizeStream(text, options);
   }
 
   /** Run an LLM response on the router (`POST /v1/llm/responses`). */

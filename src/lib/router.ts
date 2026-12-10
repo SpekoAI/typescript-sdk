@@ -10,6 +10,7 @@ import type {
   RouterCallOptions,
   SynthesizeOptions,
   SynthesizeResult,
+  SynthesizeStreamResult,
   TranscribeOptions,
   TranscribeResult,
 } from './types/router.js';
@@ -66,38 +67,20 @@ export class RouterCalls {
 
   /** `POST /v1/tts/speech`: raw audio in the requested format. */
   async synthesize(text: string, options: SynthesizeOptions): Promise<SynthesizeResult> {
-    const { idempotencyKey, signal, audio, routing, voice, language, provider_options } = options;
-    const body: Record<string, unknown> = {
-      input: text,
-      audio: {
-        encoding: audio.encoding,
-        sample_rate_hz: audio.sample_rate_hz,
-        channels: audio.channels,
-      },
-    };
-    if (routing !== undefined) body['routing'] = routingWire(routing);
-    if (voice) body['voice'] = voice;
-    if (language) body['language'] = language;
-    if (provider_options) body['options'] = { provider_options };
-
+    const { idempotencyKey, signal } = options;
     const { bytes, headers } = await this.http.requestBinary(
-      'POST',
-      '/v1/tts/speech',
-      body,
-      signal,
-      idempotency(idempotencyKey),
+      'POST', '/v1/tts/speech', speechBody(text, options), signal, idempotency(idempotencyKey),
     );
-    const characters = headers['speko-usage-characters'];
-    return {
-      audio: bytes,
-      contentType: headers['content-type'] ?? null,
-      provider: headers['speko-provider'] ?? null,
-      model: headers['speko-model'] ?? null,
-      region: headers['speko-region'] ?? null,
-      requestId: headers['speko-request-id'] ?? null,
-      attemptId: headers['speko-attempt-id'] ?? null,
-      characters: characters !== undefined && characters !== '' ? Number(characters) : null,
-    };
+    return { audio: bytes, ...speechMetadata(headers) };
+  }
+
+  /** Read the native speech response as audio arrives. */
+  async synthesizeStream(text: string, options: SynthesizeOptions): Promise<SynthesizeStreamResult> {
+    const { idempotencyKey, signal } = options;
+    const { chunks, headers, close } = await this.http.requestBinaryStream(
+      '/v1/tts/speech', speechBody(text, options), signal, idempotency(idempotencyKey),
+    );
+    return { ...speechMetadata(headers), close, [Symbol.asyncIterator]: () => chunks[Symbol.asyncIterator]() };
   }
 
   /** `POST /v1/llm/responses` as one JSON body. */
@@ -153,6 +136,31 @@ export class RouterCalls {
       'STREAM_TRUNCATED',
     );
   }
+}
+
+function speechBody(text: string, options: SynthesizeOptions): Record<string, unknown> {
+  const { audio, routing, voice, language, provider_options } = options;
+  return {
+    input: text,
+    audio: { encoding: audio.encoding, sample_rate_hz: audio.sample_rate_hz, channels: audio.channels },
+    ...(routing !== undefined && { routing: routingWire(routing) }),
+    ...(voice && { voice }),
+    ...(language && { language }),
+    ...(provider_options && { options: { provider_options } }),
+  };
+}
+
+function speechMetadata(headers: Record<string, string>): Omit<SynthesizeResult, 'audio'> {
+  const characters = headers['speko-usage-characters'];
+  return {
+    contentType: headers['content-type'] ?? null,
+    provider: headers['speko-provider'] ?? null,
+    model: headers['speko-model'] ?? null,
+    region: headers['speko-region'] ?? null,
+    requestId: headers['speko-request-id'] ?? null,
+    attemptId: headers['speko-attempt-id'] ?? null,
+    characters: characters !== undefined && characters !== '' ? Number(characters) : null,
+  };
 }
 
 const STOP_REASONS = new Set(['stop', 'max_output_tokens', 'tool_call']);

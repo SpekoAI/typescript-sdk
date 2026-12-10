@@ -198,6 +198,58 @@ export class HttpClient {
     }
   }
 
+  async requestBinaryStream(
+    path: string,
+    body: unknown,
+    externalSignal?: AbortSignal,
+    extraHeaders?: Record<string, string>,
+  ): Promise<{ chunks: AsyncIterable<Uint8Array>; headers: Record<string, string>; close: () => void }> {
+    const url = this.url(path);
+    const { signal, arm, disarm, cleanup } = this.buildSignal(externalSignal);
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { ...this.jsonHeaders, ...extraHeaders },
+        body: JSON.stringify(body),
+        signal,
+      });
+      if (!response.ok) await this.handleError(response);
+      if (!response.body) throw new SpekoApiError('Response body is empty', response.status, 'EMPTY_BODY');
+      disarm();
+      const reader = response.body.getReader();
+      let closed = false;
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        signal.removeEventListener('abort', close);
+        reader.cancel().catch(() => undefined);
+        reader.releaseLock();
+        cleanup();
+      };
+      signal.addEventListener('abort', close, { once: true });
+      if (signal.aborted) close();
+      const chunks = (async function* () {
+        try {
+          while (!closed) {
+            arm();
+            const { done, value } = await reader.read();
+            disarm();
+            if (signal.aborted) throw signal.reason;
+            if (done) return;
+            yield value;
+          }
+          if (signal.aborted) throw signal.reason;
+        } finally {
+          close();
+        }
+      })();
+      return { chunks, headers: headerRecord(response.headers), close };
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+  }
+
   async *requestSse(
     method: string,
     path: string,

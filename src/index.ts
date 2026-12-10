@@ -198,6 +198,7 @@ export type {
   StructuredJsonItem,
   SynthesizeOptions,
   SynthesizeResult,
+  SynthesizeStreamResult,
   TranscribeOptions,
   TranscribeResult,
   TranscriptSegment,

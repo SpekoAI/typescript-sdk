@@ -379,3 +379,27 @@ describe('review round 3', () => {
     expect(response.body?.locked).toBe(false);
   });
 });
+
+it('synthesizeStream yields before the response ends and cancels an early break', async () => {
+  const cancel = vi.fn<() => void>();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new Uint8Array([1, 2])); },
+    cancel,
+  });
+  const fetchMock = vi.fn(async () => new Response(stream, { headers: { 'speko-provider': 'cartesia' } }));
+  vi.stubGlobal('fetch', fetchMock);
+  const speko = new Speko({ apiKey: 'sk_speko_test', routerUrl: 'https://router.test' });
+  const result = await speko.synthesizeStream('Hello', {
+    audio: { encoding: 'pcm_s16le', channels: 1, sample_rate_hz: 24000 },
+    idempotencyKey: 'voice-test',
+  });
+  expect(result.provider).toBe('cartesia');
+  for await (const chunk of result) {
+    expect(chunk).toEqual(new Uint8Array([1, 2]));
+    break;
+  }
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledWith('https://router.test/v1/tts/speech', expect.objectContaining({
+    headers: expect.objectContaining({ 'Idempotency-Key': 'voice-test' }),
+  }));
+});
