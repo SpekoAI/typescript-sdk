@@ -416,11 +416,11 @@ it('serializes native file transcription options in the multipart request', asyn
 });
 
 it('streams file transcription events without turning the audio into JSON', async () => {
-  const events = [
-    sse('meta', { provider: 'deepgram', model: 'nova-3' }),
-    sse('transcript', { text: 'hello', isFinal: true }),
-    sse('done', { text: 'hello', provider: 'deepgram', model: 'nova-3' }),
-  ].join('');
+  const events = sse([
+    { event: 'meta', data: { provider: 'deepgram', model: 'nova-3' } },
+    { event: 'transcript', data: { text: 'hello', isFinal: true } },
+    { event: 'done', data: { text: 'hello', provider: 'deepgram', model: 'nova-3' } },
+  ]);
   const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(events));
   vi.stubGlobal('fetch', fetchMock);
   const audio = new Uint8Array([0xff, 0xf3]);
