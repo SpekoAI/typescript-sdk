@@ -70,15 +70,18 @@ export interface RouterCallOptions {
 
 // --- Transcription (POST /v1/stt/transcriptions) -----------------------------
 
-/**
- * Batch transcription takes routing and a language only. The router refuses
- * any transcription option (diarization, keywords, word timestamps,
- * translation, provider options) on this route today, so the SDK offers none.
- */
+/** Options forwarded to eligible native batch transcription models. */
+export interface BatchTranscriptionOptions {
+  keywords?: string[];
+  word_timestamps?: boolean;
+  diarization?: boolean;
+}
+
 export interface TranscribeOptions extends RouterCallOptions {
   routing?: Routing;
   /** Language hint (BCP-47). */
   language?: string;
+  options?: BatchTranscriptionOptions;
 }
 
 export interface TranscriptWord {

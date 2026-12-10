@@ -46,6 +46,13 @@ export class RouterCalls {
     const request: Record<string, unknown> = {};
     if (routing !== undefined) request['routing'] = routingWire(routing);
     if (language) request['language'] = language;
+    const { keywords, word_timestamps, diarization } = options.options ?? {};
+    const batchOptions = {
+      ...(keywords?.length && { keywords }),
+      ...(word_timestamps === true && { word_timestamps }),
+      ...(diarization === true && { diarization }),
+    };
+    if (Object.keys(batchOptions).length) request['options'] = batchOptions;
 
     const form = new FormData();
     // Part order matters: the router hashes `request`, then `audio`.

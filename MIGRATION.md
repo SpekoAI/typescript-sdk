@@ -23,7 +23,7 @@ Field names follow the router's wire (snake_case). Every call sends an `Idempote
 
 | 0.x | 1.0 |
 |---|---|
-| `transcribe(audio, { language, optimizeFor, region, ... })` took any container | `transcribe(wav, { language, routing })`. The router refuses transcription options (diarization, keywords, word timestamps, translation, provider options) on batch transcription today, so the SDK takes none. Audio must be a PCM16 WAV, at most 7,200 s and 64 MiB. The SDK checks only the RIFF/WAVE signature before upload (`SpekoConfigError`); the router validates the codec. Result: `{ text, segments, words, translation, route, usage }` |
+| `transcribe(audio, { language, optimizeFor, region, ... })` took any container | `transcribe(wav, { language, routing })`. Use `options: { keywords, word_timestamps, diarization }` on eligible router models. These need the router release with native file transcription options. Audio must be a PCM16 WAV, at most 7,200 s and 64 MiB. The SDK checks only the RIFF/WAVE signature before upload (`SpekoConfigError`); the router validates the codec. Result: `{ text, segments, words, translation, route, usage }` |
 | `transcribeStream(...)` | Removed. Use `transcribe` on the clip |
 | `synthesize(text, { language })` returned the provider's native format | `synthesize(text, { audio: { encoding, sample_rate_hz, channels }, voice, language, routing, provider_options })`. `audio` is required and the router returns raw audio in exactly that format. Result: `{ audio, contentType, provider, model, region, requestId, attemptId, characters }` |
 | `synthesizeStream(...)` | Pass the same options as `synthesize`. Await the response and iterate its raw audio chunks. Call `close()` to release an unread response. |

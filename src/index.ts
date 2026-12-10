@@ -176,6 +176,7 @@ export type {
 export type {
   AssistantMessageItem,
   AudioConfig,
+  BatchTranscriptionOptions,
   CompleteParams,
   CompleteResult,
   CompleteStreamEvent,
