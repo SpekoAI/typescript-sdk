@@ -1,9 +1,8 @@
-import { SpekoApiError } from '../errors.js';
+import { SpekoApiError, SpekoConfigError } from '../errors.js';
 import type { HttpClient } from '../http.js';
 import type { EndCallResult, SessionStreamEvent, SessionStreamOptions, SessionTranscript, SessionTranscriptEntry } from '../types/index.js';
 
 const MAX_RECONNECT_ATTEMPTS = 10;
-const STREAM_READ_TIMEOUT_MS = 15 * 60_000;
 
 /**
  * Session-scoped reads. A `sessionId` is the id returned by
@@ -37,7 +36,7 @@ export class Sessions {
   }
 
   /** Follow live turns and status over SSE. Reconnects from the last delivered
-   * turn until the session ends. Abort the signal or close the iterator to stop. */
+   * turn until the session ends. Abort the signal to interrupt a pending read. */
   async *stream(
     sessionId: string,
     { cursor, signal }: SessionStreamOptions = {},
@@ -50,10 +49,11 @@ export class Sessions {
     let previousEndedAt: string | null = null;
 
     while (!signal?.aborted) {
+      let ended = false;
       try {
         for await (const frame of this.http.requestSse(
           'GET', `${path}?cursor=${turnIndex}:0`, undefined, signal,
-          { Accept: 'text/event-stream' }, STREAM_READ_TIMEOUT_MS,
+          { Accept: 'text/event-stream' },
         )) {
           if (signal?.aborted) return;
           if (frame.event === 'transcript') {
@@ -66,16 +66,16 @@ export class Sessions {
             const data = frame.data as { status?: string; endedAt?: string | null };
             if (typeof data?.status !== 'string') continue;
             const endedAt = data.endedAt ?? null;
+            failures = 0;
             if (data.status === previousStatus && endedAt === previousEndedAt) continue;
             previousStatus = data.status;
             previousEndedAt = endedAt;
-            failures = 0;
             yield { type: 'status', status: data.status, endedAt };
           } else if (frame.event === 'end') {
             const data = frame.data as { reason?: string };
             if (data?.reason === 'session_ended') {
-              yield { type: 'end', reason: 'session_ended' };
-              return;
+              ended = true;
+              break;
             }
             if (data?.reason === 'timeout') {
               failures = 0;
@@ -85,11 +85,16 @@ export class Sessions {
         }
       } catch (error) {
         if (signal?.aborted) return;
+        if (error instanceof SpekoConfigError) throw error;
         if (error instanceof SpekoApiError && error.status >= 400 && error.status < 500) {
           throw error;
         }
       }
       if (signal?.aborted) return;
+      if (ended) {
+        yield { type: 'end', reason: 'session_ended' };
+        return;
+      }
       if (++failures >= MAX_RECONNECT_ATTEMPTS) {
         throw new SpekoApiError('Session stream repeatedly disconnected', 0, 'STREAM_DISCONNECTED');
       }

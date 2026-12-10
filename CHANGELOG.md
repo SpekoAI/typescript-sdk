@@ -8,12 +8,14 @@ The SDK for the new Speko platform. Published under the `next` dist-tag. See [MI
 - The API key must start with `sk_speko_`.
 - A host must be an absolute http(s) URL with its authority written out: backslashes, whitespace and control characters are refused, because the URL parser would drop them or read them as slashes and could send the key to another host.
 - `transcribe`, `synthesize`, `complete` and `completeStream` use the router's request and result shapes. `transcribe` takes PCM16 WAV only. `transcribeStream` and `synthesizeStream` are removed.
-- Removed: `realtime.connect`, `sessions.stream`, `agents.tools.listChatTools`.
+- Removed: `realtime.connect`, `agents.tools.listChatTools`.
 - `phoneNumbers.create` returns an order; `getOrder`, `listOrders` and `importNumber` are new, `importSipTrunk` is removed.
 - Call, transfer, callback, report, number, KYB, usage and WhatsApp types follow the new platform.
 - `voice.dial` returns `callId` and accepts `runMode: 's2s'`.
 
 ### Features
+
+- `sessions.stream` follows session status and transcript turns. Use workspace webhooks for call events.
 
 - `SpekoApiError` carries the router's `hint`, `retryable` and `requestId`.
 
