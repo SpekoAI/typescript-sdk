@@ -84,6 +84,29 @@ export interface TranscribeOptions extends RouterCallOptions {
   options?: BatchTranscriptionOptions;
 }
 
+/** Inputs for the router's file transcription event endpoint. */
+export interface TranscribeStreamOptions {
+  language: string;
+  optimizeFor?: 'balanced' | 'accuracy' | 'latency' | 'cost';
+  constraints?: { allowedProviders?: { stt?: string[] } };
+  contentType?: string;
+  keywords?: string[];
+  wordTimestamps?: boolean;
+  signal?: AbortSignal;
+}
+
+interface TranscribeStreamRoute {
+  provider: string;
+  model: string;
+  providerPath?: string;
+  failoverCount?: number;
+}
+
+export type TranscribeStreamEvent =
+  | ({ type: 'meta' } & TranscribeStreamRoute)
+  | { type: 'transcript'; text: string; isFinal: boolean }
+  | ({ type: 'done'; text: string; warnings?: Array<{ kind: string; provider: string; model: string; param: string; reason: string; message: string }> } & TranscribeStreamRoute);
+
 export interface TranscriptWord {
   text: string;
   start_ms: number;

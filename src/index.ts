@@ -204,6 +204,8 @@ export type {
   SynthesizeStreamResult,
   TranscribeOptions,
   TranscribeResult,
+  TranscribeStreamEvent,
+  TranscribeStreamOptions,
   TranscriptSegment,
   TranscriptWord,
 } from './lib/types/router.js';

@@ -414,3 +414,21 @@ it('serializes native file transcription options in the multipart request', asyn
     options: { keywords: ['Speko'], word_timestamps: true, diarization: true },
   });
 });
+
+it('streams file transcription events without turning the audio into JSON', async () => {
+  const events = [
+    sse('meta', { provider: 'deepgram', model: 'nova-3' }),
+    sse('transcript', { text: 'hello', isFinal: true }),
+    sse('done', { text: 'hello', provider: 'deepgram', model: 'nova-3' }),
+  ].join('');
+  const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(events));
+  vi.stubGlobal('fetch', fetchMock);
+  const audio = new Uint8Array([0xff, 0xf3]);
+  const result = [];
+  for await (const event of speko().transcribeStream(audio, { language: 'en', contentType: 'audio/mpeg' })) {
+    result.push(event.type);
+  }
+  expect(result).toEqual(['meta', 'transcript', 'done']);
+  expect(fetchMock.mock.calls[0]?.[0]).toBe('https://router.test/v1/transcribe');
+  expect(await (fetchMock.mock.calls[0]?.[1]?.body as Blob).arrayBuffer()).toEqual(audio.buffer);
+});

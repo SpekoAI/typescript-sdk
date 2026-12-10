@@ -24,6 +24,8 @@ import type {
   SynthesizeStreamResult,
   TranscribeOptions,
   TranscribeResult,
+  TranscribeStreamEvent,
+  TranscribeStreamOptions,
 } from './types/router.js';
 import { BROKER_ID_PATTERN } from './voice-contract.js';
 
@@ -130,6 +132,11 @@ export class Speko {
    */
   transcribe(audio: Uint8Array, options: TranscribeOptions = {}): Promise<TranscribeResult> {
     return this.router.transcribe(audio, options);
+  }
+
+  /** Upload a file and observe the router's transcription response events. */
+  transcribeStream(audio: Uint8Array, options: TranscribeStreamOptions): AsyncIterableIterator<TranscribeStreamEvent> {
+    return this.router.transcribeStream(audio, options);
   }
 
   /**

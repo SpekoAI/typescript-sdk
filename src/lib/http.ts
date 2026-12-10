@@ -267,7 +267,7 @@ export class HttpClient {
       const response = await fetch(url, {
         method,
         headers: { ...this.jsonHeaders, ...extraHeaders },
-        body: body ? JSON.stringify(body) : undefined,
+        body: body instanceof Blob ? body : body === undefined ? undefined : JSON.stringify(body),
         signal,
       });
 

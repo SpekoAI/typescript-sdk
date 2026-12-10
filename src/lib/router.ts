@@ -13,6 +13,8 @@ import type {
   SynthesizeStreamResult,
   TranscribeOptions,
   TranscribeResult,
+  TranscribeStreamEvent,
+  TranscribeStreamOptions,
 } from './types/router.js';
 
 const STREAM_EVENTS = new Set([
@@ -70,6 +72,43 @@ export class RouterCalls {
       signal,
     );
     return body;
+  }
+
+  /** Read the router's file transcription events. Sends one upload without retrying it. */
+  async *transcribeStream(audio: Uint8Array, options: TranscribeStreamOptions): AsyncIterableIterator<TranscribeStreamEvent> {
+    const { language, optimizeFor, contentType, constraints, keywords, wordTimestamps, signal } = options;
+    const mediaType = contentType ?? 'audio/wav';
+    const headers: Record<string, string> = {
+      Accept: 'text/event-stream',
+      'Content-Type': mediaType,
+      'X-Speko-Intent': JSON.stringify({ language, optimizeFor }),
+    };
+    if (constraints) headers['X-Speko-Constraints'] = JSON.stringify(constraints);
+    if (keywords?.length || wordTimestamps) {
+      headers['X-Speko-Stt-Options'] = JSON.stringify({ keywords, wordTimestamps });
+    }
+    let done: TranscribeStreamEvent | undefined;
+    const frames = this.http.requestSse('POST', '/v1/transcribe',
+      new Blob([audio as Uint8Array<ArrayBuffer>], { type: mediaType }), signal, headers);
+    for await (const { event, data } of frames) {
+      if (event === 'error') {
+        const { message, code, details } = parseErrorJson(data, 'Transcription stream failed');
+        throw new SpekoApiError(message, 0, code, details);
+      }
+      if (event !== 'meta' && event !== 'transcript' && event !== 'done') continue;
+      if (!isPlainObject(data)) throw new SpekoApiError('Malformed transcription event', 0, 'STREAM_MALFORMED');
+      const frame = { ...data, type: event } as TranscribeStreamEvent;
+      if (frame.type === 'done') {
+        if (typeof frame.text !== 'string' || typeof frame.provider !== 'string' || typeof frame.model !== 'string') {
+          throw new SpekoApiError('Malformed transcription result', 0, 'STREAM_MALFORMED');
+        }
+        done = frame;
+        break;
+      }
+      yield frame;
+    }
+    if (!done) throw new SpekoApiError('Transcription stream ended without done', 0, 'STREAM_TRUNCATED');
+    yield done;
   }
 
   /** `POST /v1/tts/speech`: raw audio in the requested format. */
