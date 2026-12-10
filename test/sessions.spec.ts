@@ -32,3 +32,44 @@ describe('sessions.end', () => {
     expect(result).toEqual(sessionEnd);
   });
 });
+
+describe('sessions.stream', () => {
+  it('reconnects from the last complete turn and emits the final end', async () => {
+    const frame = (event: string, data: object) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    const status = frame('status', { status: 'active', endedAt: null });
+    const turn = (index: number) => frame('transcript', { index, text: 'Hello' });
+    const responses = [
+      status + turn(4) + turn(5).slice(0, -2),
+      status + turn(4) + turn(5) + frame('end', { reason: 'session_ended' }),
+    ];
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      urls.push(url);
+      return new Response(responses.shift(), { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+
+    const events = [];
+    for await (const event of makeSessions().stream('session', { cursor: '3:0' })) {
+      events.push(event);
+    }
+    expect(urls).toEqual([
+      'https://api.test/v1/sessions/session/stream?cursor=3:0',
+      'https://api.test/v1/sessions/session/stream?cursor=4:0',
+    ]);
+    expect(events).toEqual([
+      { type: 'status', status: 'active', endedAt: null },
+      { type: 'transcript', turn: { index: 4, text: 'Hello' } },
+      { type: 'transcript', turn: { index: 5, text: 'Hello' } },
+      { type: 'end', reason: 'session_ended' },
+    ]);
+  });
+
+  it('rejects a missing or inaccessible session without retrying', async () => {
+    const fetchMock = vi.fn(async () =>
+      Response.json({ error: 'Session not found', code: 'NOT_FOUND' }, { status: 404 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(makeSessions().stream('missing').next()).rejects.toMatchObject({ status: 404 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

@@ -37,13 +37,12 @@ Field names follow the router's wire (snake_case). Every call sends an `Idempote
 | 0.x | Replacement |
 |---|---|
 | `realtime.connect(...)` | None in the SDK. For a browser voice session, create an s2s session (`POST /v1/sessions` with `mode: 's2s'`) on your backend and join it with `VoiceConversation` from `@spekoai/client` |
-| `sessions.stream(sessionId)` | Subscribe to webhooks (`speko.webhooks`) for live events, then read `sessions.transcript(sessionId)` when the call ends |
-
 
 ## Platform resources (API host)
 
 | 0.x | 1.0 |
 |---|---|
+| `sessions.stream(sessionId)` | `sessions.stream(sessionId)` delivers status, transcript turns and end. Use workspace webhooks for call events. |
 | `calls.get(id)` returned the call with transcript and cost | Returns `Call`: `{ id, sessionId, direction, agentId, status, createdAt, endedAt, legs }`. Read the transcript with `sessions.transcript(call.sessionId)`, the report with `calls.report(id)`, the recording with `calls.recording(id)` |
 | `calls.events(id)` | Each event is `{ legId, source, type, occurredAt, applied }` |
 | `calls.report(id)` | Snake-case report with `call_id`, `outcome_label`, `criteria_results`; no cost or contact fields |
