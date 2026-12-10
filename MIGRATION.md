@@ -54,7 +54,7 @@ allow the browser application's exact origin.
 
 | 0.x | Replacement |
 |---|---|
-| `agents.tools.listChatTools`, `toChatTool` | Pass `FunctionTool[]` (`{ name, description, parameters }`) to `complete`; read an agent's tools with `agents.tools.list` |
+| `toChatTool` | Pass `FunctionTool[]` (`{ name, description, parameters }`) to `complete`. `agents.tools.listChatTools` returns these definitions. |
 
 ## Platform resources (API host)
 
