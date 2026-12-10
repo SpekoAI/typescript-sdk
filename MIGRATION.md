@@ -38,7 +38,10 @@ Native calls send an `Idempotency-Key`. Reuse `idempotencyKey` for a retry of th
 opens a Gemini Live WebSocket after the cell issues a BYOK plan. Supply an
 ephemeral Gemini Live token minted under your own Google project. The SDK
 sends it only to Google. The workspace needs a signed Google realtime route
-for BYOK and a Speko API key with `speko:execute`.
+for BYOK and a Speko API key with `speko:execute`. Omit `providerToken` to use
+a managed route and let the cell issue a single-use credential. Managed sessions
+send cumulative connected time and a final report at close, capped at the
+plan's authorized duration.
 
 For browser use, call `speko.realtime.createPlan({ model })` on your backend
 and pass its short-lived result, cell origin and your ephemeral provider
@@ -48,7 +51,10 @@ audio input, `onEvent` for provider frames, `sendToolResult` for calls seen in
 those frames and `close` when finished.
 `RealtimeSession.open` leaves lifecycle reporting off by default. To enable
 it from a browser, set `reportLifecycle: true` and have the cell operator
-allow the browser application's exact origin.
+allow the browser application's exact origin. To use managed realtime from a
+browser, request `createPlan({ model, credentialSource: 'managed' })` and pass
+the short-lived plan to `RealtimeSession.open` without a provider token.
+Managed browser sessions always report usage and require the signed origin.
 
 ## Removed
 

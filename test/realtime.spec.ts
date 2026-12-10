@@ -19,6 +19,7 @@ function plan(): RealtimePlan {
 class Socket extends EventTarget {
   static readonly OPEN = 1;
   static instances: Socket[] = [];
+  static closesDuringSetup = false;
   readonly sent: unknown[] = [];
   readonly readyState = Socket.OPEN;
   binaryType = '';
@@ -28,7 +29,8 @@ class Socket extends EventTarget {
     Socket.instances.push(this);
     queueMicrotask(() => {
       this.dispatchEvent(new Event('open'));
-      this.accept({setupComplete: {}});
+      if (Socket.closesDuringSetup) this.close();
+      else this.accept({setupComplete: {}});
     });
   }
 
@@ -43,6 +45,8 @@ class Socket extends EventTarget {
 afterEach(() => {
   vi.unstubAllGlobals();
   Socket.instances = [];
+  Socket.closesDuringSetup = false;
+  vi.useRealTimers();
 });
 
 it('issues a client plan and sends direct PCM, commit and tool results', async () => {
@@ -96,5 +100,84 @@ it('does not POST a plan with a durable key over HTTP', () => {
   vi.stubGlobal('fetch', fetchMock);
   const sdk = new Speko({apiKey: 'sk_speko_test', baseUrl: 'http://cell.test'});
   expect(() => sdk.realtime.createPlan({model: 'gemini-test'})).toThrow('HTTPS');
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('uses the managed plan credential and retries the same capped close report', async () => {
+  vi.stubGlobal('WebSocket', Socket);
+  vi.useFakeTimers({toFake: ['setInterval', 'clearInterval']});
+  const now = vi.spyOn(performance, 'now');
+  now.mockReturnValue(1000);
+  const base = plan();
+  const managed: RealtimePlan = {
+    ...base,
+    execution: {...base.execution, credential_source: 'managed'},
+    route: {...base.route, credential: {kind: 'bearer', value: 'auth_tokens/managed-test', expires_at: base.expires_at}},
+    reservation: {usage: {unit: 'duration_seconds', authorized_units: 2}},
+    telemetry: {...base.telemetry, flush_interval_ms: 1000},
+  };
+  const terminalBodies: string[] = [];
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/session-plans')) return Response.json(managed, {status: 201});
+    const body = String(init?.body);
+    if (JSON.parse(body).events.some((event: {type: string}) => event.type === 'session.closed')) {
+      terminalBodies.push(body);
+      if (terminalBodies.length === 1) return new Response(null, {status: 503});
+    }
+    return new Response(null, {status: 204});
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    const sdk = new Speko({apiKey: 'sk_speko_test', baseUrl: 'https://cell.test'});
+    const session = await sdk.realtime.connect({model: 'gemini-test', reportLifecycle: false});
+    expect(Socket.instances[0]?.url.searchParams.get('access_token')).toBe('auth_tokens/managed-test');
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).execution.credential_source).toBe('managed');
+    now.mockReturnValue(1600);
+    vi.advanceTimersByTime(1000);
+    now.mockReturnValue(2200);
+    vi.advanceTimersByTime(1000);
+    expect(fetchMock.mock.calls.slice(2).map(([, init]) =>
+      JSON.parse(String(init?.body)).events[0].data.quantity_millis)).toEqual([600, 1200]);
+    now.mockReturnValue(9500);
+    await session.close();
+    expect(terminalBodies).toHaveLength(2);
+    const callsAfterClose = fetchMock.mock.calls.length;
+    vi.advanceTimersByTime(1000);
+    expect(fetchMock).toHaveBeenCalledTimes(callsAfterClose);
+    expect(terminalBodies[0]).toBe(terminalBodies[1]);
+    expect(JSON.parse(terminalBodies[0]!).events).toMatchObject([
+      {type: 'usage.reported', attempt_id: 'att_test', data: {unit: 'duration_seconds', quantity_millis: 2000}},
+      {type: 'session.closed'},
+    ]);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('reports an opened managed transport that closes during setup', async () => {
+  Socket.closesDuringSetup = true;
+  vi.stubGlobal('WebSocket', Socket);
+  const fetchMock = vi.fn(async () => new Response(null, {status: 204}));
+  vi.stubGlobal('fetch', fetchMock);
+  const base = plan();
+  await expect(RealtimeSession.open({
+    ...base,
+    execution: {...base.execution, credential_source: 'managed'},
+    route: {...base.route, credential: {kind: 'bearer', value: 'auth_tokens/test', expires_at: base.expires_at}},
+    reservation: {usage: {unit: 'duration_seconds', authorized_units: 30}},
+    telemetry: {...base.telemetry, flush_interval_ms: 1000},
+  }, 'https://cell.test')).rejects.toThrow('did not accept the session setup');
+  expect(fetchMock).toHaveBeenCalledWith('https://cell.test/v1/runtime-events', expect.objectContaining({
+    body: expect.stringContaining('"type":"usage.reported"'),
+  }));
+});
+
+it('opens browser BYOK without telemetry or a UUID API', async () => {
+  vi.stubGlobal('WebSocket', Socket);
+  vi.stubGlobal('crypto', {});
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  const session = await RealtimeSession.open(plan(), 'https://cell.test', {providerToken: 'auth_tokens/test'});
+  await session.close();
   expect(fetchMock).not.toHaveBeenCalled();
 });
