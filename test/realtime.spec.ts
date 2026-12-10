@@ -98,3 +98,44 @@ it('does not POST a plan with a durable key over HTTP', () => {
   expect(() => sdk.realtime.createPlan({model: 'gemini-test'})).toThrow('HTTPS');
   expect(fetchMock).not.toHaveBeenCalled();
 });
+
+it('uses the managed plan credential and retries the same capped close report', async () => {
+  vi.stubGlobal('WebSocket', Socket);
+  const now = vi.spyOn(performance, 'now');
+  now.mockReturnValue(1000);
+  const base = plan();
+  const managed: RealtimePlan = {
+    ...base,
+    execution: {...base.execution, credential_source: 'managed'},
+    route: {...base.route, credential: {kind: 'bearer', value: 'auth_tokens/managed-test', expires_at: base.expires_at}},
+    reservation: {usage: {unit: 'duration_seconds', authorized_units: 2}},
+    telemetry: {...base.telemetry, flush_interval_ms: 60_000},
+  };
+  const terminalBodies: string[] = [];
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/session-plans')) return Response.json(managed, {status: 201});
+    const body = String(init?.body);
+    if (JSON.parse(body).events.some((event: {type: string}) => event.type === 'session.closed')) {
+      terminalBodies.push(body);
+      if (terminalBodies.length === 1) return new Response(null, {status: 503});
+    }
+    return new Response(null, {status: 204});
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    const sdk = new Speko({apiKey: 'sk_speko_test', baseUrl: 'https://cell.test'});
+    const session = await sdk.realtime.connect({model: 'gemini-test', reportLifecycle: false});
+    expect(Socket.instances[0]?.url.searchParams.get('access_token')).toBe('auth_tokens/managed-test');
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).execution.credential_source).toBe('managed');
+    now.mockReturnValue(9500);
+    await session.close();
+    expect(terminalBodies).toHaveLength(2);
+    expect(terminalBodies[0]).toBe(terminalBodies[1]);
+    expect(JSON.parse(terminalBodies[0]!).events).toMatchObject([
+      {type: 'usage.reported', attempt_id: 'att_test', data: {unit: 'duration_seconds', quantity_millis: 2000}},
+      {type: 'session.closed'},
+    ]);
+  } finally {
+    now.mockRestore();
+  }
+});

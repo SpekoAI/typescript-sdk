@@ -12,7 +12,7 @@ export interface RealtimePlan {
   readonly execution: {
     readonly placement: 'client';
     readonly provider_route: 'provider_direct';
-    readonly credential_source: 'byok';
+    readonly credential_source: 'byok' | 'managed';
   };
   readonly route: {
     readonly provider: 'google';
@@ -21,15 +21,18 @@ export interface RealtimePlan {
     readonly endpoint: string;
     readonly model: string;
     readonly voice?: string;
-    readonly credential?: never;
+    readonly credential?: {readonly kind: 'bearer'; readonly value: string; readonly expires_at: string};
   };
-  readonly telemetry: { readonly endpoint: string; readonly token: string };
+  readonly reservation?: {
+    readonly usage: {readonly unit: 'duration_seconds'; readonly authorized_units: number};
+  };
+  readonly telemetry: { readonly endpoint: string; readonly token: string; readonly flush_interval_ms?: number };
 }
 
 export type RealtimeFrame = Record<string, unknown>;
 export interface RealtimeOptions {
-  readonly providerToken: string;
-  /** Send lifecycle events to the cell. Browser apps need a signed CORS origin. */
+  readonly providerToken?: string;
+  /** Send BYOK lifecycle events. Managed sessions always report usage. Browser apps need a signed CORS origin. */
   readonly reportLifecycle?: boolean;
   readonly instructions?: string;
   readonly tools?: readonly { readonly name: string; readonly description?: string; readonly parameters: object }[];
@@ -43,9 +46,22 @@ export interface RealtimeConnectParams extends RealtimeOptions {
 function validatePlan(plan: RealtimePlan, apiOrigin: string): URL {
   const route = plan?.route;
   if (plan?.execution?.placement !== 'client' || plan.execution.provider_route !== 'provider_direct' ||
-      plan.execution.credential_source !== 'byok' || route?.provider !== 'google' || route.adapter !== adapter ||
+      route?.provider !== 'google' || route.adapter !== adapter ||
       route.transport !== 'websocket' || route.endpoint !== providerEndpoint || !validModel.test(route.model) ||
-      route.credential !== undefined || !(Date.parse(plan.expires_at) > Date.now())) {
+      !(Date.parse(plan.expires_at) > Date.now())) {
+    throw new TypeError('The cell did not issue a usable Gemini Live client plan.');
+  }
+  if (plan.execution.credential_source === 'managed') {
+    const credential = route.credential;
+    const usage = plan.reservation?.usage;
+    const interval = plan.telemetry.flush_interval_ms;
+    if (credential?.kind !== 'bearer' || !(Date.parse(credential.expires_at) > Date.now()) ||
+        usage?.unit !== 'duration_seconds' || !Number.isSafeInteger(usage.authorized_units * 1000) ||
+        usage.authorized_units <= 0 || interval === undefined || !Number.isInteger(interval) ||
+        interval < 1000 || interval > 60_000) {
+      throw new TypeError('The cell did not issue a usable managed Gemini Live credential and allowance.');
+    }
+  } else if (plan.execution.credential_source !== 'byok' || route.credential !== undefined) {
     throw new TypeError('The cell did not issue a usable BYOK Gemini Live client plan.');
   }
   const telemetry = new URL(plan.telemetry.endpoint);
@@ -57,7 +73,7 @@ function validatePlan(plan: RealtimePlan, apiOrigin: string): URL {
   return telemetry;
 }
 
-/** Provider-direct Gemini Live PCM16 and tool control with a customer token. */
+/** Provider-direct Gemini Live PCM16 and tool control with a cell-issued or customer token. */
 export class RealtimeSession {
   readonly inputSampleRate = 16000;
   readonly outputSampleRate = 24000;
@@ -67,23 +83,31 @@ export class RealtimeSession {
   #expiresAt: string;
   #telemetry: Readonly<{endpoint: string; token: string}> | undefined;
   #tools = new Map<string, string>();
-  #closed = false;
-  #opened = false;
+  #finished: Promise<void> | undefined;
+  #openedAt: number | undefined;
+  #authorizedMillis: number | undefined;
+  #reportTimer: ReturnType<typeof setInterval> | undefined;
+  #sequence = 1;
 
   private constructor(socket: WebSocket, plan: RealtimePlan, endpoint: URL, reportLifecycle: boolean) {
     this.#socket = socket;
     this.#sessionId = plan.session_id;
     this.#attemptId = plan.attempt_id;
     this.#expiresAt = plan.expires_at;
-    this.#telemetry = reportLifecycle ? {endpoint: endpoint.href, token: plan.telemetry.token} : undefined;
+    const managed = plan.execution.credential_source === 'managed';
+    this.#telemetry = managed || reportLifecycle ? {endpoint: endpoint.href, token: plan.telemetry.token} : undefined;
+    this.#authorizedMillis = managed ? plan.reservation!.usage.authorized_units * 1000 : undefined;
   }
 
   /** In a browser, pass only a short-lived plan obtained by your backend. */
-  static async open(plan: RealtimePlan, apiOrigin: string, options: RealtimeOptions): Promise<RealtimeSession> {
+  static async open(plan: RealtimePlan, apiOrigin: string, options: RealtimeOptions = {}): Promise<RealtimeSession> {
     const telemetry = validatePlan(plan, apiOrigin);
-    validateProviderToken(options.providerToken);
+    const managed = plan.execution.credential_source === 'managed';
+    if (managed && options.providerToken !== undefined) throw new TypeError('A managed plan supplies its own provider token.');
+    const token = managed ? plan.route.credential?.value : options.providerToken;
+    validateProviderToken(token);
     const url = new URL(providerEndpoint);
-    url.searchParams.set('access_token', options.providerToken);
+    url.searchParams.set('access_token', token);
     const generationConfig = {
       responseModalities: ['AUDIO'],
       ...(plan.route.voice ? {speechConfig: {voiceConfig: {prebuiltVoiceConfig: {voiceName: plan.route.voice}}}} : {}),
@@ -94,7 +118,8 @@ export class RealtimeSession {
       ...(options.instructions === undefined ? {} : {systemInstruction: {parts: [{text: options.instructions}]}}),
       ...(options.tools?.length ? {tools: [{functionDeclarations: options.tools}]} : {}),
     }});
-    const started = Date.now();
+    const started = performance.now();
+    const flushInterval = plan.telemetry.flush_interval_ms;
     const socket = new WebSocket(url);
     socket.binaryType = 'arraybuffer';
     const session = new RealtimeSession(socket, plan, telemetry, options.reportLifecycle === true);
@@ -107,9 +132,9 @@ export class RealtimeSession {
         fail();
         socket.close();
       }, 10_000);
-      socket.addEventListener('error', () => { if (!session.#opened) fail(); });
+      socket.addEventListener('error', () => { if (session.#openedAt === undefined) fail(); });
       socket.addEventListener('close', () => {
-        if (!session.#opened) fail();
+        if (session.#openedAt === undefined) fail();
         else void session.#finish();
       });
       socket.addEventListener('open', () => {
@@ -122,11 +147,16 @@ export class RealtimeSession {
           frame = JSON.parse(raw) as RealtimeFrame;
           if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return;
         } catch { return; }
-        if (!session.#opened) {
+        if (session.#openedAt === undefined) {
           if (!Object.hasOwn(frame, 'setupComplete')) { fail(); socket.close(); return; }
-          session.#opened = true;
+          session.#openedAt = performance.now();
           clearTimeout(timer);
-          void session.#event('session.opened', 1, {provider_open_ms: Math.max(0, Date.now() - started)});
+          void session.#sendEvents([session.#event('session.opened', {
+            provider_open_ms: Math.max(0, Math.floor(session.#openedAt - started)),
+          })]);
+          if (managed) session.#reportTimer = setInterval(() => {
+            void session.#sendEvents([session.#usageEvent(performance.now())]);
+          }, flushInterval);
           resolve();
           return;
         }
@@ -173,30 +203,49 @@ export class RealtimeSession {
   }
 
   #send(frame: RealtimeFrame): void {
-    if (this.#closed || this.#socket.readyState !== WebSocket.OPEN) throw new Error('Realtime session is closed.');
+    if (this.#finished || this.#socket.readyState !== WebSocket.OPEN) throw new Error('Realtime session is closed.');
     this.#socket.send(JSON.stringify(frame));
   }
 
-  async #finish(): Promise<void> {
-    if (this.#closed) return;
-    this.#closed = true;
-    this.#tools.clear();
-    await this.#event('session.closed', 2);
+  #finish(): Promise<void> {
+    if (!this.#finished) {
+      clearInterval(this.#reportTimer);
+      this.#tools.clear();
+      const events = this.#authorizedMillis === undefined ? [] : [this.#usageEvent(performance.now())];
+      events.push(this.#event('session.closed'));
+      this.#finished = this.#sendEvents(events, this.#authorizedMillis !== undefined);
+    }
+    return this.#finished;
   }
 
-  async #event(type: string, sequence: number, data?: RealtimeFrame): Promise<void> {
+  #usageEvent(at: number): RealtimeFrame {
+    const elapsed = this.#openedAt === undefined ? 0 : Math.max(0, Math.floor(at - this.#openedAt));
+    return this.#event('usage.reported', {
+      unit: 'duration_seconds', quantity_millis: Math.min(this.#authorizedMillis!, elapsed),
+    });
+  }
+
+  #event(type: string, data?: RealtimeFrame): RealtimeFrame {
+    return {
+      type, sequence: this.#sequence++, data, event_id: crypto.randomUUID(), created_at_ms: Date.now(),
+      session_id: this.#sessionId, attempt_id: this.#attemptId,
+    };
+  }
+
+  async #sendEvents(events: RealtimeFrame[], terminalUsage = false): Promise<void> {
     const telemetry = this.#telemetry;
     if (!telemetry) return;
-    try {
-      await fetch(telemetry.endpoint, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2000),
-        headers: {Authorization: `Bearer ${telemetry.token}`, 'Content-Type': 'application/json'},
-        body: JSON.stringify({events: [{
-          type, sequence, data, event_id: crypto.randomUUID(), created_at_ms: Date.now(),
-          session_id: this.#sessionId, attempt_id: this.#attemptId,
-        }]}),
-      });
-    } catch { /* Lifecycle events are best effort. The cell owns accounting. */ }
+    const body = JSON.stringify({events});
+    for (let attempt = 0; attempt < (terminalUsage ? 2 : 1); attempt++) {
+      try {
+        const response = await fetch(telemetry.endpoint, {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2000), keepalive: terminalUsage,
+          headers: {Authorization: `Bearer ${telemetry.token}`, 'Content-Type': 'application/json'},
+          body,
+        });
+        if (response.ok || (response.status < 500 && response.status !== 429)) return;
+      } catch { /* The cell can still settle from an earlier report. */ }
+    }
   }
 }
 
@@ -205,13 +254,15 @@ export class Realtime {
 
   async connect(params: RealtimeConnectParams): Promise<RealtimeSession> {
     if (typeof WebSocket === 'undefined') throw new Error('Realtime requires the global WebSocket API.');
-    validateProviderToken(params.providerToken);
-    const plan = await this.createPlan(params);
+    if (params.providerToken !== undefined) validateProviderToken(params.providerToken);
+    const credentialSource = params.providerToken === undefined ? 'managed' : 'byok';
+    const plan = await this.createPlan({...params, credentialSource});
+    if (plan.execution.credential_source !== credentialSource) throw new TypeError('Unexpected realtime credential source.');
     return RealtimeSession.open(plan, this.apiOrigin!, {reportLifecycle: true, ...params});
   }
 
   /** Server-side operation. Return only this short-lived plan to your browser. */
-  createPlan(params: Pick<RealtimeConnectParams, 'model' | 'idempotencyKey'>): Promise<RealtimePlan> {
+  createPlan(params: Pick<RealtimeConnectParams, 'model' | 'idempotencyKey'> & {readonly credentialSource?: 'managed' | 'byok'}): Promise<RealtimePlan> {
     if (!this.apiOrigin || new URL(this.apiOrigin).protocol !== 'https:') {
       throw new TypeError('Provider-direct realtime requires an HTTPS API host.');
     }
@@ -223,7 +274,7 @@ export class Realtime {
         instance_id: 'typescript-sdk-realtime', placement: 'client',
         provider_routes: ['provider_direct'], adapters: [adapter],
       },
-      execution: {provider_route: 'provider_direct', credential_source: 'byok', relay_policy: 'forbidden'},
+      execution: {provider_route: 'provider_direct', credential_source: params.credentialSource ?? 'byok', relay_policy: 'forbidden'},
       request: {provider: 'google', model: params.model.replace(/^models\//, '')},
       media: {encoding: 'pcm_s16le', sample_rate_hz: 16000, channels: 1},
     }, undefined, {
@@ -233,8 +284,8 @@ export class Realtime {
   }
 }
 
-function validateProviderToken(token: string): void {
-  if (!/^auth_tokens\/[^\s/?#]+$/.test(token)) {
-    throw new TypeError('Expected a Gemini Live ephemeral token from your own Google project.');
+function validateProviderToken(token: string | undefined): asserts token is string {
+  if (typeof token !== 'string' || !/^auth_tokens\/[^\s/?#]+$/.test(token)) {
+    throw new TypeError('Expected a Gemini Live ephemeral token.');
   }
 }
