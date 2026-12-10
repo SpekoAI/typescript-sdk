@@ -36,7 +36,7 @@ Field names follow the router's wire (snake_case). Every call sends an `Idempote
 | 0.x | Replacement |
 |---|---|
 | `realtime.connect(...)` | None in the SDK. For a browser voice session, create an s2s session (`POST /v1/sessions` with `mode: 's2s'`) on your backend and join it with `VoiceConversation` from `@spekoai/client` |
-| `sessions.stream(sessionId)` | Subscribe to webhooks (`speko.webhooks`) for live events, then read `sessions.transcript(sessionId)` when the call ends |
+| `sessions.stream(sessionId)` | `sessions.stream(sessionId)` delivers status, transcript turns and end. Use workspace webhooks for call events. |
 | `agents.tools.listChatTools`, `toChatTool` | Pass `FunctionTool[]` (`{ name, description, parameters }`) to `complete`; read an agent's tools with `agents.tools.list` |
 
 ## Platform resources (API host)
