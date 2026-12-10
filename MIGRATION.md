@@ -19,14 +19,15 @@ The same key goes to both hosts. Nothing is sent to a host you did not set.
 
 ## Speech and LLM (router)
 
-Field names follow the router's wire (snake_case). Every call sends an `Idempotency-Key`; pass `idempotencyKey` to make a retry of the same request safe.
+Native calls send an `Idempotency-Key`. Reuse `idempotencyKey` for a retry of the same native request. The compatibility file event endpoint has no caller-controlled key, so retrying a lost response can charge for another execution.
 
 | 0.x | 1.0 |
 |---|---|
-| `transcribe(audio, { language, optimizeFor, region, ... })` took any container | `transcribe(wav, { language, routing })`. The router refuses transcription options (diarization, keywords, word timestamps, translation, provider options) on batch transcription today, so the SDK takes none. Audio must be a PCM16 WAV, at most 7,200 s and 64 MiB. The SDK checks only the RIFF/WAVE signature before upload (`SpekoConfigError`); the router validates the codec. Result: `{ text, segments, words, translation, route, usage }` |
-| `transcribeStream(...)` | Removed. Use `transcribe` on the clip |
+| `transcribe(audio, { language, optimizeFor, region, ... })` took any container | `transcribe(wav, { language, routing })`. Use `options: { keywords, word_timestamps, diarization }` on eligible router models. These need the router release with native file transcription options. Audio must be a PCM16 WAV, at most 7,200 s and 64 MiB. The SDK checks only the RIFF/WAVE signature before upload (`SpekoConfigError`); the router validates the codec. Result: `{ text, segments, words, translation, route, usage }` |
+| `transcribeStream(audio, options, signal)` | Pass cancellation in `options.signal`. The file event endpoint yields route, final transcript and completion after processing the file. Compressed input requires a relay with a decoder. The route uses one `language` and omits the legacy regional hint, session ID, confidence and score-run metadata. `keywords` and `wordTimestamps` only produce warnings. Use native `transcribe` for batch keyword bias and word times. |
 | `synthesize(text, { language })` returned the provider's native format | `synthesize(text, { audio: { encoding, sample_rate_hz, channels }, voice, language, routing, provider_options })`. `audio` is required and the router returns raw audio in exactly that format. Result: `{ audio, contentType, provider, model, region, requestId, attemptId, characters }` |
-| `synthesizeStream(...)` | Removed. Use `synthesize` |
+| `synthesizeStream(..., signal)` | Pass the same options as `synthesize`, including cancellation as `options.signal`. Await the response and iterate its raw audio chunks. Call `close()` to release an unread response. |
+| `agents.tools.listChatTools(agentId)` | Returns router function definitions. Run tool calls in your application and send the results to `complete`. |
 | `complete({ messages, intent, tools })` | `complete({ input, max_output_tokens, routing, tools, response_format, temperature, top_p })`. `input` items are `{ type: 'message', role, content: [{ type: 'text', text }] }`, `function_call` and `function_result`. `max_output_tokens` is required. Result: `{ id, route, output, stop_reason, usage }` |
 | `completeStream(...)` yielded legacy events | Yields the router's events with `type`: `response.created`, `response.item.added`, `response.text.delta`, `response.function_call_arguments.delta`, `response.item.completed`, `response.completed`. An `error` event throws `SpekoApiError`; a stream that closes without `response.completed` throws `STREAM_TRUNCATED` |
 | `intent`, `optimizeFor`, `region`, `constraints` | `routing`: `{ mode: 'auto', objective?, allow_providers?, deny_providers? }` or `{ mode: 'explicit', provider, model }` (or `model: "provider/model"` without `provider`). `mode` is required; an unknown mode or a bare explicit model raises `SpekoConfigError` before the request; the SDK sends only the chosen arm's fields |
@@ -74,5 +75,5 @@ allow the browser application's exact origin.
 | `phoneNumbers.create(params)` returned the number | Returns a `PhoneNumberOrder` (`pending`, `completed` or `failed`). Pass `expectedSetupPriceMicroUsd` and `expectedMonthlyPriceMicroUsd` from the search result (a quote above them is refused with HTTP 409 before any order exists), and `{ idempotencyKey }`, minted once per intended order, so a retry cannot buy twice. Follow a pending order with `getOrder(id)`; `listOrders()` lists them |
 | `phoneNumbers.importSipTrunk` | `importNumber({ e164, agentId })` returns a `PbxNumber` |
 | `phoneNumbers.getKyb` | No `prefill`; adds `submissionMode`, `complianceHold`, `declarationPrefill` |
-| `usage.get` | No `minutesCost`, `addOnCost`, `minutesBilledSeconds` or `chargeKind` |
+| `usage.get` | `minutesCost`, `addOnCost`, `minutesBilledSeconds` and each breakdown line’s `chargeKind` are available when the cell returns them. |
 | `whatsapp.connect({ accessToken, appSecret, phoneNumberId, agentId })` returned the webhook URL | `connect({ accessToken, phoneNumberId, agentId })` returns `{ id, number }`; there is no webhook to set. `disconnect` returns `{ id, revokedAt }` |

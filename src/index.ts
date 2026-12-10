@@ -183,6 +183,7 @@ export type {
 export type {
   AssistantMessageItem,
   AudioConfig,
+  BatchTranscriptionOptions,
   CompleteParams,
   CompleteResult,
   CompleteStreamEvent,
@@ -207,8 +208,11 @@ export type {
   StructuredJsonItem,
   SynthesizeOptions,
   SynthesizeResult,
+  SynthesizeStreamResult,
   TranscribeOptions,
   TranscribeResult,
+  TranscribeStreamEvent,
+  TranscribeStreamOptions,
   TranscriptSegment,
   TranscriptWord,
 } from './lib/types/router.js';

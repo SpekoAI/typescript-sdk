@@ -42,6 +42,12 @@ export interface UsageSummary {
   totalSessions: number;
   totalMinutes: number;
   totalCost: number;
+  /** Charge for billed call minutes, in USD. */
+  minutesCost?: number;
+  /** Connected seconds that paid the minute rate. */
+  minutesBilledSeconds?: number;
+  /** Charges outside the minute, in USD. */
+  addOnCost?: number;
   breakdown: UsageByProvider[];
   balanceUsd: number;
   currency: 'USD';
@@ -51,6 +57,7 @@ export interface UsageByProvider {
   provider: string;
   metric: string;
   keySource: KeySource;
+  chargeKind?: 'minutes' | 'add_on' | 'included' | 'free' | 'byok';
   quantity: number;
   cost: number;
 }
@@ -80,6 +87,8 @@ export interface CreditLedgerEntry {
   metric: string | null;
   provider: string | null;
   sessionId: string | null;
+  /** Present on correlated Router debits where supported by the cell. */
+  routerRequestId?: string | null;
   createdAt: string;
 }
 
