@@ -84,7 +84,8 @@ export class RealtimeSession {
   #telemetry: Readonly<{endpoint: string; token: string}> | undefined;
   #tools = new Map<string, string>();
   #finished: Promise<void> | undefined;
-  #openedAt: number | undefined;
+  #connectedAt: number | undefined;
+  #ready = false;
   #authorizedMillis: number | undefined;
   #reportTimer: ReturnType<typeof setInterval> | undefined;
   #sequence = 1;
@@ -110,6 +111,7 @@ export class RealtimeSession {
     url.searchParams.set('access_token', token);
     const generationConfig = {
       responseModalities: ['AUDIO'],
+      ...(plan.route.model.endsWith('-extended-thinking') ? {thinkingConfig: {thinkingLevel: 'low'}} : {}),
       ...(plan.route.voice ? {speechConfig: {voiceConfig: {prebuiltVoiceConfig: {voiceName: plan.route.voice}}}} : {}),
     };
     const payload = JSON.stringify({setup: {
@@ -132,12 +134,16 @@ export class RealtimeSession {
         fail();
         socket.close();
       }, 10_000);
-      socket.addEventListener('error', () => { if (session.#openedAt === undefined) fail(); });
+      socket.addEventListener('error', () => { if (!session.#ready) fail(); });
       socket.addEventListener('close', () => {
-        if (session.#openedAt === undefined) fail();
-        else void session.#finish();
+        if (!session.#ready) fail();
+        if (session.#ready || (managed && session.#connectedAt !== undefined)) void session.#finish();
       });
       socket.addEventListener('open', () => {
+        session.#connectedAt = performance.now();
+        if (managed) session.#reportTimer = setInterval(() => {
+          void session.#report(() => [session.#usageEvent(performance.now())]);
+        }, flushInterval);
         try { socket.send(payload); } catch { fail(); socket.close(); }
       }, {once: true});
       socket.addEventListener('message', (event) => {
@@ -147,16 +153,13 @@ export class RealtimeSession {
           frame = JSON.parse(raw) as RealtimeFrame;
           if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return;
         } catch { return; }
-        if (session.#openedAt === undefined) {
+        if (!session.#ready) {
           if (!Object.hasOwn(frame, 'setupComplete')) { fail(); socket.close(); return; }
-          session.#openedAt = performance.now();
+          session.#ready = true;
           clearTimeout(timer);
-          void session.#sendEvents([session.#event('session.opened', {
-            provider_open_ms: Math.max(0, Math.floor(session.#openedAt - started)),
+          void session.#report(() => [session.#event('session.opened', {
+            provider_open_ms: Math.max(0, Math.floor(performance.now() - started)),
           })]);
-          if (managed) session.#reportTimer = setInterval(() => {
-            void session.#sendEvents([session.#usageEvent(performance.now())]);
-          }, flushInterval);
           resolve();
           return;
         }
@@ -199,7 +202,8 @@ export class RealtimeSession {
   }
 
   async close(): Promise<void> {
-    try { this.#socket.close(1000, 'client_closed'); } finally { await this.#finish(); }
+    const finished = this.#finish();
+    try { this.#socket.close(1000, 'client_closed'); } finally { await finished; }
   }
 
   #send(frame: RealtimeFrame): void {
@@ -211,15 +215,18 @@ export class RealtimeSession {
     if (!this.#finished) {
       clearInterval(this.#reportTimer);
       this.#tools.clear();
-      const events = this.#authorizedMillis === undefined ? [] : [this.#usageEvent(performance.now())];
-      events.push(this.#event('session.closed'));
-      this.#finished = this.#sendEvents(events, this.#authorizedMillis !== undefined);
+      const closedAt = performance.now();
+      this.#finished = this.#report(() => {
+        const events = this.#authorizedMillis === undefined ? [] : [this.#usageEvent(closedAt)];
+        events.push(this.#event('session.closed'));
+        return events;
+      }, this.#authorizedMillis !== undefined);
     }
     return this.#finished;
   }
 
   #usageEvent(at: number): RealtimeFrame {
-    const elapsed = this.#openedAt === undefined ? 0 : Math.max(0, Math.floor(at - this.#openedAt));
+    const elapsed = this.#connectedAt === undefined ? 0 : Math.max(0, Math.floor(at - this.#connectedAt));
     return this.#event('usage.reported', {
       unit: 'duration_seconds', quantity_millis: Math.min(this.#authorizedMillis!, elapsed),
     });
@@ -232,10 +239,11 @@ export class RealtimeSession {
     };
   }
 
-  async #sendEvents(events: RealtimeFrame[], terminalUsage = false): Promise<void> {
+  async #report(events: () => RealtimeFrame[], terminalUsage = false): Promise<void> {
     const telemetry = this.#telemetry;
     if (!telemetry) return;
-    const body = JSON.stringify({events});
+    let body: string;
+    try { body = JSON.stringify({events: events()}); } catch { return; }
     for (let attempt = 0; attempt < (terminalUsage ? 2 : 1); attempt++) {
       try {
         const response = await fetch(telemetry.endpoint, {
