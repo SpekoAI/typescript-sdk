@@ -1,0 +1,217 @@
+import { USER_AGENT, type HttpClient } from '../http.js';
+
+const adapter = 'google.live.v1';
+const providerEndpoint = 'wss://generativelanguage.googleapis.com/ws/' +
+  'google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
+const validModel = /^(?:models\/)?[a-zA-Z0-9._-]{1,128}$/;
+
+export interface RealtimePlan {
+  readonly session_id: string;
+  readonly attempt_id: string;
+  readonly execution: {
+    readonly placement: 'client';
+    readonly provider_route: 'provider_direct';
+    readonly credential_source: 'managed';
+  };
+  readonly route: {
+    readonly provider: 'google';
+    readonly adapter: typeof adapter;
+    readonly transport: 'websocket';
+    readonly endpoint: string;
+    readonly model: string;
+    readonly voice?: string;
+    readonly credential: { readonly kind: 'bearer'; readonly value: string; readonly expires_at: string };
+  };
+  readonly telemetry: { readonly endpoint: string; readonly token: string };
+}
+
+export type RealtimeFrame = Record<string, unknown>;
+export interface RealtimeOptions {
+  readonly instructions?: string;
+  readonly tools?: readonly { readonly name: string; readonly description?: string; readonly parameters: object }[];
+  readonly onEvent?: (frame: RealtimeFrame) => void;
+}
+export interface RealtimeConnectParams extends RealtimeOptions {
+  readonly model: string;
+  readonly idempotencyKey?: string;
+}
+
+function validatePlan(plan: RealtimePlan, apiOrigin: string): void {
+  const route = plan?.route;
+  if (plan?.execution?.placement !== 'client' || plan.execution.provider_route !== 'provider_direct' ||
+      plan.execution.credential_source !== 'managed' || route?.provider !== 'google' || route.adapter !== adapter ||
+      route.transport !== 'websocket' || route.endpoint !== providerEndpoint || !validModel.test(route.model) ||
+      route.credential?.kind !== 'bearer' || !route.credential.value || !(Date.parse(route.credential.expires_at) > Date.now())) {
+    throw new TypeError('The cell did not issue a usable Gemini Live client plan.');
+  }
+  const telemetry = new URL(plan.telemetry.endpoint);
+  if (telemetry.protocol !== 'https:' || telemetry.origin !== new URL(apiOrigin).origin ||
+      telemetry.pathname !== '/v1/runtime-events' ||
+      telemetry.username || telemetry.password || telemetry.search || telemetry.hash) {
+    throw new TypeError('The telemetry endpoint is outside the API origin.');
+  }
+}
+
+/** Provider-direct Gemini Live PCM16 and tool control for one funded slice. */
+export class RealtimeSession {
+  readonly inputSampleRate = 16000;
+  readonly outputSampleRate = 24000;
+  #socket: WebSocket;
+  #plan: RealtimePlan;
+  #tools = new Map<string, string>();
+  #closed = false;
+  #opened = false;
+
+  private constructor(socket: WebSocket, plan: RealtimePlan) {
+    this.#socket = socket;
+    this.#plan = plan;
+  }
+
+  /** In a browser, pass only a short-lived plan obtained by your backend. */
+  static async open(plan: RealtimePlan, apiOrigin: string, options: RealtimeOptions = {}): Promise<RealtimeSession> {
+    validatePlan(plan, apiOrigin);
+    const url = new URL(providerEndpoint);
+    url.searchParams.set('access_token', plan.route.credential.value);
+    const generationConfig = {
+      responseModalities: ['AUDIO'],
+      ...(plan.route.voice ? {speechConfig: {voiceConfig: {prebuiltVoiceConfig: {voiceName: plan.route.voice}}}} : {}),
+    };
+    const payload = JSON.stringify({setup: {
+      model: `models/${plan.route.model.replace(/^models\//, '')}`,
+      generationConfig, inputAudioTranscription: {}, outputAudioTranscription: {},
+      ...(options.instructions === undefined ? {} : {systemInstruction: {parts: [{text: options.instructions}]}}),
+      ...(options.tools?.length ? {tools: [{functionDeclarations: options.tools}]} : {}),
+    }});
+    const started = Date.now();
+    const socket = new WebSocket(url);
+    socket.binaryType = 'arraybuffer';
+    const session = new RealtimeSession(socket, plan);
+    await new Promise<void>((resolve, reject) => {
+      const fail = () => {
+        clearTimeout(timer);
+        reject(new Error('Gemini Live did not accept the session setup.'));
+      };
+      const timer = setTimeout(() => {
+        fail();
+        socket.close();
+      }, 10_000);
+      socket.addEventListener('error', () => { if (!session.#opened) fail(); });
+      socket.addEventListener('close', () => {
+        if (!session.#opened) fail();
+        else void session.#finish();
+      });
+      socket.addEventListener('open', () => {
+        try { socket.send(payload); } catch { fail(); socket.close(); }
+      }, {once: true});
+      socket.addEventListener('message', (event) => {
+        let frame: RealtimeFrame;
+        try {
+          const raw = typeof event.data === 'string' ? event.data : new TextDecoder().decode(event.data);
+          frame = JSON.parse(raw) as RealtimeFrame;
+          if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return;
+        } catch { return; }
+        if (!session.#opened) {
+          if (!Object.hasOwn(frame, 'setupComplete')) { fail(); socket.close(); return; }
+          session.#opened = true;
+          clearTimeout(timer);
+          void session.#event('session.opened', 1, {provider_open_ms: Math.max(0, Date.now() - started)});
+          resolve();
+          return;
+        }
+        const calls = (frame.toolCall as {functionCalls?: unknown} | undefined)?.functionCalls;
+        if (Array.isArray(calls)) {
+          for (const call of calls) {
+            if (typeof call?.id === 'string' && typeof call.name === 'string') session.#tools.set(call.id, call.name);
+          }
+        }
+        const cancelled = (frame.toolCallCancellation as {ids?: unknown} | undefined)?.ids;
+        if (Array.isArray(cancelled)) {
+          for (const id of cancelled) if (typeof id === 'string') session.#tools.delete(id);
+        }
+        options.onEvent?.(frame);
+      });
+    });
+    return session;
+  }
+
+  get sessionId(): string { return this.#plan.session_id; }
+  get expiresAt(): string { return this.#plan.route.credential.expires_at; }
+
+  sendAudio(pcm: Uint8Array): void {
+    if (!pcm.byteLength || pcm.byteLength % 2) throw new TypeError('Expected nonempty mono PCM16 at 16000 Hz.');
+    let binary = '';
+    for (let offset = 0; offset < pcm.length; offset += 8192) {
+      binary += String.fromCharCode(...pcm.subarray(offset, offset + 8192));
+    }
+    this.#send({realtimeInput: {audio: {mimeType: 'audio/pcm;rate=16000', data: btoa(binary)}}});
+  }
+
+  commit(): void { this.#send({realtimeInput: {audioStreamEnd: true}}); }
+
+  sendToolResult(callId: string, output: unknown): void {
+    const name = this.#tools.get(callId);
+    if (!name) throw new TypeError('Unknown or cancelled Gemini Live tool call.');
+    const response = output && typeof output === 'object' && !Array.isArray(output) ? output : {result: output};
+    this.#send({toolResponse: {functionResponses: [{id: callId, name, response}]}});
+    this.#tools.delete(callId);
+  }
+
+  async close(): Promise<void> {
+    try { this.#socket.close(1000, 'client_closed'); } finally { await this.#finish(); }
+  }
+
+  #send(frame: RealtimeFrame): void {
+    if (this.#closed || this.#socket.readyState !== WebSocket.OPEN) throw new Error('Realtime session is closed.');
+    this.#socket.send(JSON.stringify(frame));
+  }
+
+  async #finish(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#tools.clear();
+    await this.#event('session.closed', 2);
+  }
+
+  async #event(type: string, sequence: number, data?: RealtimeFrame): Promise<void> {
+    const plan = this.#plan;
+    try {
+      await fetch(plan.telemetry.endpoint, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2000),
+        headers: {Authorization: `Bearer ${plan.telemetry.token}`, 'Content-Type': 'application/json'},
+        body: JSON.stringify({events: [{
+          type, sequence, data, event_id: crypto.randomUUID(), created_at_ms: Date.now(),
+          session_id: plan.session_id, attempt_id: plan.attempt_id,
+        }]}),
+      });
+    } catch { /* Lifecycle events are best effort. The cell owns accounting. */ }
+  }
+}
+
+export class Realtime {
+  constructor(private readonly http: HttpClient, private readonly apiOrigin: string | undefined) {}
+
+  async connect(params: RealtimeConnectParams): Promise<RealtimeSession> {
+    if (typeof WebSocket === 'undefined') throw new Error('Realtime requires the global WebSocket API.');
+    const plan = await this.createPlan(params);
+    return RealtimeSession.open(plan, this.apiOrigin!, params);
+  }
+
+  /** Server-side operation. Return only this short-lived plan to your browser. */
+  createPlan(params: Pick<RealtimeConnectParams, 'model' | 'idempotencyKey'>): Promise<RealtimePlan> {
+    if (!validModel.test(params.model)) throw new TypeError('Expected a Gemini Live model name.');
+    return this.http.post<RealtimePlan>('/v1/session-plans', {
+      kind: 'realtime', protocol: 'speko.voice.v0', protocol_revision: 3,
+      runtime: {
+        name: 'typescript-sdk-realtime', version: USER_AGENT.split('/').at(-1),
+        instance_id: 'typescript-sdk-realtime', placement: 'client',
+        provider_routes: ['provider_direct'], adapters: [adapter],
+      },
+      execution: {provider_route: 'provider_direct', credential_source: 'managed', relay_policy: 'forbidden'},
+      request: {provider: 'google', model: params.model.replace(/^models\//, ''), max_session_seconds: 300},
+      media: {encoding: 'pcm_s16le', sample_rate_hz: 16000, channels: 1},
+    }, undefined, {
+      'Idempotency-Key': params.idempotencyKey ?? crypto.randomUUID(),
+      'Speko-Protocol-Revision': '3',
+    });
+  }
+}

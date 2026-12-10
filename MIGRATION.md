@@ -31,11 +31,23 @@ Field names follow the router's wire (snake_case). Every call sends an `Idempote
 | `completeStream(...)` yielded legacy events | Yields the router's events with `type`: `response.created`, `response.item.added`, `response.text.delta`, `response.function_call_arguments.delta`, `response.item.completed`, `response.completed`. An `error` event throws `SpekoApiError`; a stream that closes without `response.completed` throws `STREAM_TRUNCATED` |
 | `intent`, `optimizeFor`, `region`, `constraints` | `routing`: `{ mode: 'auto', objective?, allow_providers?, deny_providers? }` or `{ mode: 'explicit', provider, model }` (or `model: "provider/model"` without `provider`). `mode` is required; an unknown mode or a bare explicit model raises `SpekoConfigError` before the request; the SDK sends only the chosen arm's fields |
 
+## Provider-direct realtime
+
+`speko.realtime.connect({ model, instructions, tools, onEvent })` opens a
+Gemini Live WebSocket using one funded plan from the cell. The workspace needs
+an enabled managed Google realtime route. Open a fresh plan for a new slice.
+
+For browser use, call `speko.realtime.createPlan({ model })` on your backend
+and pass its short-lived result and the cell origin to
+`RealtimeSession.open(plan, apiOrigin, options)`. Keep the Speko API key on
+the backend. Use `sendAudio` for mono 16 kHz PCM16, `commit` to mark the end of
+audio input, `onEvent` for provider frames, `sendToolResult` for calls seen in
+those frames and `close` when finished.
+
 ## Removed
 
 | 0.x | Replacement |
 |---|---|
-| `realtime.connect(...)` | None in the SDK. For a browser voice session, create an s2s session (`POST /v1/sessions` with `mode: 's2s'`) on your backend and join it with `VoiceConversation` from `@spekoai/client` |
 | `agents.tools.listChatTools`, `toChatTool` | Pass `FunctionTool[]` (`{ name, description, parameters }`) to `complete`; read an agent's tools with `agents.tools.list` |
 
 ## Platform resources (API host)

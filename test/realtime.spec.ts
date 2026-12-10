@@ -1,0 +1,89 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { RealtimeSession, Speko, type RealtimePlan } from '../src/index.js';
+
+const endpoint = 'wss://generativelanguage.googleapis.com/ws/' +
+  'google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
+
+function plan(): RealtimePlan {
+  return {
+    session_id: 'sess_test', attempt_id: 'att_test',
+    execution: {placement: 'client', provider_route: 'provider_direct', credential_source: 'managed'},
+    route: {
+      provider: 'google', adapter: 'google.live.v1', transport: 'websocket',
+      endpoint, model: 'gemini-test',
+      credential: {kind: 'bearer', value: 'provider', expires_at: new Date(Date.now() + 30_000).toISOString()},
+    },
+    telemetry: {endpoint: 'https://cell.test/v1/runtime-events', token: 'plan'},
+  };
+}
+
+class Socket extends EventTarget {
+  static readonly OPEN = 1;
+  static instances: Socket[] = [];
+  readonly sent: unknown[] = [];
+  readonly readyState = Socket.OPEN;
+  binaryType = '';
+
+  constructor(readonly url: URL) {
+    super();
+    Socket.instances.push(this);
+    queueMicrotask(() => {
+      this.dispatchEvent(new Event('open'));
+      this.accept({setupComplete: {}});
+    });
+  }
+
+  accept(frame: object): void {
+    this.dispatchEvent(new MessageEvent('message', {data: JSON.stringify(frame)}));
+  }
+
+  send(frame: string): void { this.sent.push(JSON.parse(frame)); }
+  close(): void { this.dispatchEvent(new Event('close')); }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  Socket.instances = [];
+});
+
+it('issues a client plan and sends direct PCM, commit and tool results', async () => {
+  vi.stubGlobal('WebSocket', Socket);
+  const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => url.endsWith('/session-plans')
+    ? Response.json(plan(), {status: 201})
+    : new Response(null, {status: 204}));
+  vi.stubGlobal('fetch', fetchMock);
+  const sdk = new Speko({apiKey: 'sk_speko_test', baseUrl: 'https://cell.test'});
+  const onEvent = vi.fn();
+  const session = await sdk.realtime.connect({model: 'gemini-test', idempotencyKey: 'first', onEvent});
+  const [socket] = Socket.instances;
+  expect(socket?.url.href).toBe(endpoint + '?access_token=provider');
+  expect(fetchMock.mock.calls[0]).toEqual([
+    'https://cell.test/v1/session-plans',
+    expect.objectContaining({headers: expect.objectContaining({
+      Authorization: 'Bearer sk_speko_test', 'Idempotency-Key': 'first', 'Speko-Protocol-Revision': '3',
+    })}),
+  ]);
+  session.sendAudio(new Uint8Array([0, 1]));
+  session.commit();
+  const call = {toolCall: {functionCalls: [{id: 'test-call', name: 'lookup'}]}};
+  socket.accept(call);
+  expect(onEvent).toHaveBeenCalledWith(call);
+  session.sendToolResult('test-call', {ok: true});
+  expect(socket.sent.slice(1)).toEqual([
+    {realtimeInput: {audio: {mimeType: 'audio/pcm;rate=16000', data: 'AAE='}}},
+    {realtimeInput: {audioStreamEnd: true}},
+    {toolResponse: {functionResponses: [{id: 'test-call', name: 'lookup', response: {ok: true}}]}},
+  ]);
+  expect(() => session.sendToolResult('test-call', {})).toThrow('Unknown or cancelled');
+  await session.close();
+  expect(fetchMock.mock.calls.slice(1).map(([, init]) => JSON.parse(String(init?.body)).events[0].type))
+    .toEqual(['session.opened', 'session.closed']);
+});
+
+it('rejects a foreign telemetry origin before opening the WebSocket', async () => {
+  vi.stubGlobal('WebSocket', Socket);
+  await expect(RealtimeSession.open({
+    ...plan(), telemetry: {endpoint: 'https://elsewhere.test/v1/runtime-events', token: 'plan'},
+  }, 'https://cell.test')).rejects.toThrow('outside the API origin');
+  expect(Socket.instances).toHaveLength(0);
+});

@@ -6,6 +6,7 @@ import { Calls } from './resources/calls.js';
 import { Credits } from './resources/credits.js';
 import { KnowledgeBases } from './resources/knowledge-bases.js';
 import { PhoneNumbers } from './resources/phone-numbers.js';
+import { Realtime } from './resources/realtime.js';
 import { Sessions } from './resources/sessions.js';
 import { Sms } from './resources/sms.js';
 import { Usage } from './resources/usage.js';
@@ -69,6 +70,7 @@ export class Speko {
   readonly calls: Calls;
   readonly callbacks: Callbacks;
   readonly sessions: Sessions;
+  readonly realtime: Realtime;
   readonly webhooks: Webhooks;
   readonly sms: Sms;
   readonly whatsapp: WhatsApp;
@@ -91,8 +93,9 @@ export class Speko {
     }
 
     const timeout = options.timeout ?? DEFAULT_TIMEOUT;
+    const apiOrigin = options.baseUrl ?? options.baseURL ?? env('SPEKO_API_URL');
     const http = new HttpClient({
-      baseUrl: options.baseUrl ?? options.baseURL ?? env('SPEKO_API_URL'),
+      baseUrl: apiOrigin,
       apiKey: options.apiKey,
       timeout,
       missingHostMessage:
@@ -117,6 +120,7 @@ export class Speko {
     this.calls = new Calls(http);
     this.callbacks = new Callbacks(http);
     this.sessions = new Sessions(http);
+    this.realtime = new Realtime(http, apiOrigin);
     this.webhooks = new Webhooks(http);
     this.sms = new Sms(http);
     this.whatsapp = new WhatsApp(http);
