@@ -8,10 +8,11 @@ const validModel = /^(?:models\/)?[a-zA-Z0-9._-]{1,128}$/;
 export interface RealtimePlan {
   readonly session_id: string;
   readonly attempt_id: string;
+  readonly expires_at: string;
   readonly execution: {
     readonly placement: 'client';
     readonly provider_route: 'provider_direct';
-    readonly credential_source: 'managed';
+    readonly credential_source: 'byok';
   };
   readonly route: {
     readonly provider: 'google';
@@ -20,13 +21,14 @@ export interface RealtimePlan {
     readonly endpoint: string;
     readonly model: string;
     readonly voice?: string;
-    readonly credential: { readonly kind: 'bearer'; readonly value: string; readonly expires_at: string };
+    readonly credential?: never;
   };
   readonly telemetry: { readonly endpoint: string; readonly token: string };
 }
 
 export type RealtimeFrame = Record<string, unknown>;
 export interface RealtimeOptions {
+  readonly providerToken: string;
   readonly instructions?: string;
   readonly tools?: readonly { readonly name: string; readonly description?: string; readonly parameters: object }[];
   readonly onEvent?: (frame: RealtimeFrame) => void;
@@ -39,10 +41,10 @@ export interface RealtimeConnectParams extends RealtimeOptions {
 function validatePlan(plan: RealtimePlan, apiOrigin: string): void {
   const route = plan?.route;
   if (plan?.execution?.placement !== 'client' || plan.execution.provider_route !== 'provider_direct' ||
-      plan.execution.credential_source !== 'managed' || route?.provider !== 'google' || route.adapter !== adapter ||
+      plan.execution.credential_source !== 'byok' || route?.provider !== 'google' || route.adapter !== adapter ||
       route.transport !== 'websocket' || route.endpoint !== providerEndpoint || !validModel.test(route.model) ||
-      route.credential?.kind !== 'bearer' || !route.credential.value || !(Date.parse(route.credential.expires_at) > Date.now())) {
-    throw new TypeError('The cell did not issue a usable Gemini Live client plan.');
+      route.credential !== undefined || !(Date.parse(plan.expires_at) > Date.now())) {
+    throw new TypeError('The cell did not issue a usable BYOK Gemini Live client plan.');
   }
   const telemetry = new URL(plan.telemetry.endpoint);
   if (telemetry.protocol !== 'https:' || telemetry.origin !== new URL(apiOrigin).origin ||
@@ -52,7 +54,7 @@ function validatePlan(plan: RealtimePlan, apiOrigin: string): void {
   }
 }
 
-/** Provider-direct Gemini Live PCM16 and tool control for one funded slice. */
+/** Provider-direct Gemini Live PCM16 and tool control with a customer token. */
 export class RealtimeSession {
   readonly inputSampleRate = 16000;
   readonly outputSampleRate = 24000;
@@ -68,10 +70,11 @@ export class RealtimeSession {
   }
 
   /** In a browser, pass only a short-lived plan obtained by your backend. */
-  static async open(plan: RealtimePlan, apiOrigin: string, options: RealtimeOptions = {}): Promise<RealtimeSession> {
+  static async open(plan: RealtimePlan, apiOrigin: string, options: RealtimeOptions): Promise<RealtimeSession> {
     validatePlan(plan, apiOrigin);
+    validateProviderToken(options.providerToken);
     const url = new URL(providerEndpoint);
-    url.searchParams.set('access_token', plan.route.credential.value);
+    url.searchParams.set('access_token', options.providerToken);
     const generationConfig = {
       responseModalities: ['AUDIO'],
       ...(plan.route.voice ? {speechConfig: {voiceConfig: {prebuiltVoiceConfig: {voiceName: plan.route.voice}}}} : {}),
@@ -135,7 +138,7 @@ export class RealtimeSession {
   }
 
   get sessionId(): string { return this.#plan.session_id; }
-  get expiresAt(): string { return this.#plan.route.credential.expires_at; }
+  get expiresAt(): string { return this.#plan.expires_at; }
 
   sendAudio(pcm: Uint8Array): void {
     if (!pcm.byteLength || pcm.byteLength % 2) throw new TypeError('Expected nonempty mono PCM16 at 16000 Hz.');
@@ -192,6 +195,7 @@ export class Realtime {
 
   async connect(params: RealtimeConnectParams): Promise<RealtimeSession> {
     if (typeof WebSocket === 'undefined') throw new Error('Realtime requires the global WebSocket API.');
+    validateProviderToken(params.providerToken);
     const plan = await this.createPlan(params);
     return RealtimeSession.open(plan, this.apiOrigin!, params);
   }
@@ -206,12 +210,18 @@ export class Realtime {
         instance_id: 'typescript-sdk-realtime', placement: 'client',
         provider_routes: ['provider_direct'], adapters: [adapter],
       },
-      execution: {provider_route: 'provider_direct', credential_source: 'managed', relay_policy: 'forbidden'},
-      request: {provider: 'google', model: params.model.replace(/^models\//, ''), max_session_seconds: 300},
+      execution: {provider_route: 'provider_direct', credential_source: 'byok', relay_policy: 'forbidden'},
+      request: {provider: 'google', model: params.model.replace(/^models\//, '')},
       media: {encoding: 'pcm_s16le', sample_rate_hz: 16000, channels: 1},
     }, undefined, {
       'Idempotency-Key': params.idempotencyKey ?? crypto.randomUUID(),
       'Speko-Protocol-Revision': '3',
     });
+  }
+}
+
+function validateProviderToken(token: string): void {
+  if (!/^auth_tokens\/[^\s/?#]+$/.test(token)) {
+    throw new TypeError('Expected a Gemini Live ephemeral token from your own Google project.');
   }
 }

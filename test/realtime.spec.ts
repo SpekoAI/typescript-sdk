@@ -6,12 +6,11 @@ const endpoint = 'wss://generativelanguage.googleapis.com/ws/' +
 
 function plan(): RealtimePlan {
   return {
-    session_id: 'sess_test', attempt_id: 'att_test',
-    execution: {placement: 'client', provider_route: 'provider_direct', credential_source: 'managed'},
+    session_id: 'sess_test', attempt_id: 'att_test', expires_at: new Date(Date.now() + 30_000).toISOString(),
+    execution: {placement: 'client', provider_route: 'provider_direct', credential_source: 'byok'},
     route: {
       provider: 'google', adapter: 'google.live.v1', transport: 'websocket',
       endpoint, model: 'gemini-test',
-      credential: {kind: 'bearer', value: 'provider', expires_at: new Date(Date.now() + 30_000).toISOString()},
     },
     telemetry: {endpoint: 'https://cell.test/v1/runtime-events', token: 'plan'},
   };
@@ -54,9 +53,13 @@ it('issues a client plan and sends direct PCM, commit and tool results', async (
   vi.stubGlobal('fetch', fetchMock);
   const sdk = new Speko({apiKey: 'sk_speko_test', baseUrl: 'https://cell.test'});
   const onEvent = vi.fn();
-  const session = await sdk.realtime.connect({model: 'gemini-test', idempotencyKey: 'first', onEvent});
+  const providerToken = 'auth_tokens/provider';
+  const session = await sdk.realtime.connect({model: 'gemini-test', providerToken, idempotencyKey: 'first', onEvent});
   const [socket] = Socket.instances;
-  expect(socket?.url.href).toBe(endpoint + '?access_token=provider');
+  expect(socket?.url.href).toBe(endpoint + '?access_token=auth_tokens%2Fprovider');
+  const body = String(fetchMock.mock.calls[0]?.[1]?.body);
+  expect(JSON.parse(body).execution.credential_source).toBe('byok');
+  expect(body).not.toContain(providerToken);
   expect(fetchMock.mock.calls[0]).toEqual([
     'https://cell.test/v1/session-plans',
     expect.objectContaining({headers: expect.objectContaining({
@@ -84,6 +87,6 @@ it('rejects a foreign telemetry origin before opening the WebSocket', async () =
   vi.stubGlobal('WebSocket', Socket);
   await expect(RealtimeSession.open({
     ...plan(), telemetry: {endpoint: 'https://elsewhere.test/v1/runtime-events', token: 'plan'},
-  }, 'https://cell.test')).rejects.toThrow('outside the API origin');
+  }, 'https://cell.test', {providerToken: 'auth_tokens/provider'})).rejects.toThrow('outside the API origin');
   expect(Socket.instances).toHaveLength(0);
 });

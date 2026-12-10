@@ -33,13 +33,15 @@ Field names follow the router's wire (snake_case). Every call sends an `Idempote
 
 ## Provider-direct realtime
 
-`speko.realtime.connect({ model, instructions, tools, onEvent })` opens a
-Gemini Live WebSocket using one funded plan from the cell. The workspace needs
-an enabled managed Google realtime route. Open a fresh plan for a new slice.
+`speko.realtime.connect({ model, providerToken, instructions, tools, onEvent })`
+opens a Gemini Live WebSocket after the cell issues a BYOK plan. Supply an
+ephemeral Gemini Live token minted under your own Google project. The SDK
+sends it only to Google. The workspace needs a signed Google realtime route
+for BYOK.
 
 For browser use, call `speko.realtime.createPlan({ model })` on your backend
-and pass its short-lived result and the cell origin to
-`RealtimeSession.open(plan, apiOrigin, options)`. Keep the Speko API key on
+and pass its short-lived result, cell origin and your ephemeral provider
+token to `RealtimeSession.open(plan, apiOrigin, { providerToken, ...options })`. Keep the Speko API key on
 the backend. Use `sendAudio` for mono 16 kHz PCM16, `commit` to mark the end of
 audio input, `onEvent` for provider frames, `sendToolResult` for calls seen in
 those frames and `close` when finished.
