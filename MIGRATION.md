@@ -57,5 +57,5 @@ Field names follow the router's wire (snake_case). Every call sends an `Idempote
 | `phoneNumbers.create(params)` returned the number | Returns a `PhoneNumberOrder` (`pending`, `completed` or `failed`). Pass `expectedSetupPriceMicroUsd` and `expectedMonthlyPriceMicroUsd` from the search result (a quote above them is refused with HTTP 409 before any order exists), and `{ idempotencyKey }`, minted once per intended order, so a retry cannot buy twice. Follow a pending order with `getOrder(id)`; `listOrders()` lists them |
 | `phoneNumbers.importSipTrunk` | `importNumber({ e164, agentId })` returns a `PbxNumber` |
 | `phoneNumbers.getKyb` | No `prefill`; adds `submissionMode`, `complianceHold`, `declarationPrefill` |
-| `usage.get` | No `minutesCost`, `addOnCost`, `minutesBilledSeconds` or `chargeKind` |
+| `usage.get` | `minutesCost`, `addOnCost`, `minutesBilledSeconds` and each breakdown line’s `chargeKind` are available when the cell returns them. |
 | `whatsapp.connect({ accessToken, appSecret, phoneNumberId, agentId })` returned the webhook URL | `connect({ accessToken, phoneNumberId, agentId })` returns `{ id, number }`; there is no webhook to set. `disconnect` returns `{ id, revokedAt }` |
