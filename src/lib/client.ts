@@ -21,8 +21,11 @@ import type {
   CompleteStreamEvent,
   SynthesizeOptions,
   SynthesizeResult,
+  SynthesizeStreamResult,
   TranscribeOptions,
   TranscribeResult,
+  TranscribeStreamEvent,
+  TranscribeStreamOptions,
 } from './types/router.js';
 import { BROKER_ID_PATTERN } from './voice-contract.js';
 
@@ -131,12 +134,22 @@ export class Speko {
     return this.router.transcribe(audio, options);
   }
 
+  /** Upload a file and observe the router's transcription response events. */
+  transcribeStream(audio: Uint8Array, options: TranscribeStreamOptions): AsyncIterableIterator<TranscribeStreamEvent> {
+    return this.router.transcribeStream(audio, options);
+  }
+
   /**
    * Synthesize text into raw audio in the `audio` format you ask for, on the
    * router (`POST /v1/tts/speech`).
    */
   synthesize(text: string, options: SynthesizeOptions): Promise<SynthesizeResult> {
     return this.router.synthesize(text, options);
+  }
+
+  /** Stream raw audio and expose response metadata when the headers arrive. */
+  synthesizeStream(text: string, options: SynthesizeOptions): Promise<SynthesizeStreamResult> {
+    return this.router.synthesizeStream(text, options);
   }
 
   /** Run an LLM response on the router (`POST /v1/llm/responses`). */

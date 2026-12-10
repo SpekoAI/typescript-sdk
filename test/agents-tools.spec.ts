@@ -114,6 +114,19 @@ describe('speko.agents.tools AbortSignal', () => {
   });
 });
 
+it('projects available registered tools without execution metadata', async () => {
+  const webhook = rows[1]!;
+  const fetchMock = mockFetch(jsonResponse([webhook]));
+  const speko = new Speko({ apiKey: 'sk_speko_test', baseUrl: 'https://api.test' });
+
+  expect(await speko.agents.tools.listChatTools('agent_1', undefined, { available: true })).toEqual([{
+    name: webhook.name,
+    description: webhook.description,
+    parameters: webhook.parameters,
+  }]);
+  expect(fetchMock.mock.calls[0]?.[0]).toBe('https://api.test/v1/agents/agent_1/tools?available=1');
+});
+
 describe('speko.agents.tools.update', () => {
   it('omits secret on a webhook update to keep the existing one', async () => {
     const updatedRow: AgentToolRow = {

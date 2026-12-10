@@ -70,16 +70,44 @@ export interface RouterCallOptions {
 
 // --- Transcription (POST /v1/stt/transcriptions) -----------------------------
 
-/**
- * Batch transcription takes routing and a language only. The router refuses
- * any transcription option (diarization, keywords, word timestamps,
- * translation, provider options) on this route today, so the SDK offers none.
- */
+/** Options forwarded to eligible native batch transcription models. */
+export interface BatchTranscriptionOptions {
+  keywords?: string[];
+  word_timestamps?: boolean;
+  diarization?: boolean;
+}
+
 export interface TranscribeOptions extends RouterCallOptions {
   routing?: Routing;
   /** Language hint (BCP-47). */
   language?: string;
+  options?: BatchTranscriptionOptions;
 }
+
+/** Inputs for the router's file transcription event endpoint. */
+export interface TranscribeStreamOptions {
+  language: string;
+  optimizeFor?: 'balanced' | 'accuracy' | 'latency' | 'cost';
+  constraints?: { allowedProviders?: { stt?: string[] } };
+  contentType?: string;
+  /** Compatibility hint reported in done.warnings. Use native transcribe for keyword bias. */
+  keywords?: string[];
+  /** Compatibility hint reported in done.warnings. Use native transcribe for word timings. */
+  wordTimestamps?: boolean;
+  signal?: AbortSignal;
+}
+
+interface TranscribeStreamRoute {
+  provider: string;
+  model: string;
+  providerPath?: string;
+  failoverCount?: number;
+}
+
+export type TranscribeStreamEvent =
+  | ({ type: 'meta' } & TranscribeStreamRoute)
+  | { type: 'transcript'; text: string; isFinal: boolean }
+  | ({ type: 'done'; text: string; warnings?: Array<{ kind: string; provider: string; model: string; param: string; reason: string; message: string }> } & TranscribeStreamRoute);
 
 export interface TranscriptWord {
   text: string;
@@ -137,6 +165,11 @@ export interface SynthesizeResult {
   attemptId: string | null;
   /** Characters billed (`Speko-Usage-Characters`). */
   characters: number | null;
+}
+
+export interface SynthesizeStreamResult extends Omit<SynthesizeResult, 'audio'>, AsyncIterable<Uint8Array> {
+  /** Close a response you do not intend to consume. */
+  close(): void;
 }
 
 // --- LLM (POST /v1/llm/responses) ---------------------------------------------

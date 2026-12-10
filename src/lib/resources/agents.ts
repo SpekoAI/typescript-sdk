@@ -11,6 +11,7 @@ import type {
   AgentUpdateParams,
   PhoneNumberRow,
 } from '../types/index.js';
+import type { FunctionTool } from '../types/router.js';
 
 /**
  * Per-org agent definitions — the system prompt, voice, intent, and
@@ -131,6 +132,16 @@ export class AgentTools {
       `/v1/agents/${encodeURIComponent(agentId)}/tools${query}`,
       abortSignal,
     );
+  }
+
+  /** Load registered tool definitions for complete(). Your application runs the returned tools. */
+  async listChatTools(
+    agentId: string,
+    abortSignal?: AbortSignal,
+    opts?: { available?: boolean },
+  ): Promise<FunctionTool[]> {
+    const rows = await this.list(agentId, abortSignal, opts);
+    return rows.map(({ name, description, parameters }) => ({ name, description, parameters }));
   }
 
   create(

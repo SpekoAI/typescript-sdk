@@ -379,3 +379,71 @@ describe('review round 3', () => {
     expect(response.body?.locked).toBe(false);
   });
 });
+
+it('synthesizeStream yields before the response ends and cancels an early break', async () => {
+  const cancel = vi.fn<() => void>();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new Uint8Array([1, 2])); },
+    cancel,
+  });
+  const fetchMock = vi.fn(async () => new Response(stream, { headers: { 'speko-provider': 'cartesia' } }));
+  vi.stubGlobal('fetch', fetchMock);
+  const speko = new Speko({ apiKey: 'sk_speko_test', routerUrl: 'https://router.test' });
+  const result = await speko.synthesizeStream('Hello', {
+    audio: { encoding: 'pcm_s16le', channels: 1, sample_rate_hz: 24000 },
+    idempotencyKey: 'voice-test',
+  });
+  expect(result.provider).toBe('cartesia');
+  for await (const chunk of result) {
+    expect(chunk).toEqual(new Uint8Array([1, 2]));
+    break;
+  }
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledWith('https://router.test/v1/tts/speech', expect.objectContaining({
+    headers: expect.objectContaining({ 'Idempotency-Key': 'voice-test' }),
+  }));
+});
+
+it('serializes native file transcription options in the multipart request', async () => {
+  const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(router.transcription));
+  vi.stubGlobal('fetch', fetchMock);
+  const audio = new TextEncoder().encode('RIFFxxxxWAVE');
+  await speko().transcribe(audio, { options: { keywords: ['Speko'], word_timestamps: true, diarization: false } });
+  const form = fetchMock.mock.calls[0]?.[1]?.body as FormData;
+  expect(JSON.parse(await (form.get('request') as Blob).text())).toEqual({
+    options: { keywords: ['Speko'], word_timestamps: true, diarization: false },
+  });
+});
+
+it('streams file transcription events without turning the audio into JSON', async () => {
+  const events = sse([
+    { event: 'meta', data: { provider: 'deepgram', model: 'nova-3' } },
+    { event: 'transcript', data: { text: 'hello', isFinal: true } },
+    { event: 'done', data: { text: 'hello', provider: 'deepgram', model: 'nova-3' } },
+  ]);
+  const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(events));
+  vi.stubGlobal('fetch', fetchMock);
+  const audio = new Uint8Array([0xff, 0xf3]);
+  const result = [];
+  for await (const event of speko().transcribeStream(audio, { language: 'en', contentType: 'audio/mpeg' })) {
+    result.push(event.type);
+  }
+  expect(result).toEqual(['meta', 'transcript', 'done']);
+  expect(fetchMock.mock.calls[0]?.[0]).toBe('https://router.test/v1/transcribe');
+  expect(await (fetchMock.mock.calls[0]?.[1]?.body as Blob).arrayBuffer()).toEqual(audio.buffer);
+});
+
+it('does not deliver already-buffered transcription events after cancellation', async () => {
+  const response = new Response(sse([
+    { event: 'meta', data: { provider: 'deepgram', model: 'nova-3' } },
+    { event: 'transcript', data: { text: 'hello', isFinal: true } },
+    { event: 'done', data: { text: 'hello', provider: 'deepgram', model: 'nova-3' } },
+  ]));
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(response));
+  const abort = new AbortController();
+  const stream = speko().transcribeStream(new Uint8Array([1]), { language: 'en', signal: abort.signal });
+  expect((await stream.next()).value).toMatchObject({ type: 'meta' });
+  abort.abort();
+  await expect(stream.next()).rejects.toMatchObject({ name: 'AbortError' });
+  expect(response.body?.locked).toBe(false);
+});
