@@ -29,6 +29,8 @@ export interface RealtimePlan {
 export type RealtimeFrame = Record<string, unknown>;
 export interface RealtimeOptions {
   readonly providerToken: string;
+  /** Send lifecycle events to the cell. Browser apps need a signed CORS origin. */
+  readonly reportLifecycle?: boolean;
   readonly instructions?: string;
   readonly tools?: readonly { readonly name: string; readonly description?: string; readonly parameters: object }[];
   readonly onEvent?: (frame: RealtimeFrame) => void;
@@ -38,7 +40,7 @@ export interface RealtimeConnectParams extends RealtimeOptions {
   readonly idempotencyKey?: string;
 }
 
-function validatePlan(plan: RealtimePlan, apiOrigin: string): void {
+function validatePlan(plan: RealtimePlan, apiOrigin: string): URL {
   const route = plan?.route;
   if (plan?.execution?.placement !== 'client' || plan.execution.provider_route !== 'provider_direct' ||
       plan.execution.credential_source !== 'byok' || route?.provider !== 'google' || route.adapter !== adapter ||
@@ -52,6 +54,7 @@ function validatePlan(plan: RealtimePlan, apiOrigin: string): void {
       telemetry.username || telemetry.password || telemetry.search || telemetry.hash) {
     throw new TypeError('The telemetry endpoint is outside the API origin.');
   }
+  return telemetry;
 }
 
 /** Provider-direct Gemini Live PCM16 and tool control with a customer token. */
@@ -59,19 +62,25 @@ export class RealtimeSession {
   readonly inputSampleRate = 16000;
   readonly outputSampleRate = 24000;
   #socket: WebSocket;
-  #plan: RealtimePlan;
+  #sessionId: string;
+  #attemptId: string;
+  #expiresAt: string;
+  #telemetry: Readonly<{endpoint: string; token: string}> | undefined;
   #tools = new Map<string, string>();
   #closed = false;
   #opened = false;
 
-  private constructor(socket: WebSocket, plan: RealtimePlan) {
+  private constructor(socket: WebSocket, plan: RealtimePlan, endpoint: URL, reportLifecycle: boolean) {
     this.#socket = socket;
-    this.#plan = plan;
+    this.#sessionId = plan.session_id;
+    this.#attemptId = plan.attempt_id;
+    this.#expiresAt = plan.expires_at;
+    this.#telemetry = reportLifecycle ? {endpoint: endpoint.href, token: plan.telemetry.token} : undefined;
   }
 
   /** In a browser, pass only a short-lived plan obtained by your backend. */
   static async open(plan: RealtimePlan, apiOrigin: string, options: RealtimeOptions): Promise<RealtimeSession> {
-    validatePlan(plan, apiOrigin);
+    const telemetry = validatePlan(plan, apiOrigin);
     validateProviderToken(options.providerToken);
     const url = new URL(providerEndpoint);
     url.searchParams.set('access_token', options.providerToken);
@@ -88,7 +97,7 @@ export class RealtimeSession {
     const started = Date.now();
     const socket = new WebSocket(url);
     socket.binaryType = 'arraybuffer';
-    const session = new RealtimeSession(socket, plan);
+    const session = new RealtimeSession(socket, plan, telemetry, options.reportLifecycle === true);
     await new Promise<void>((resolve, reject) => {
       const fail = () => {
         clearTimeout(timer);
@@ -137,8 +146,8 @@ export class RealtimeSession {
     return session;
   }
 
-  get sessionId(): string { return this.#plan.session_id; }
-  get expiresAt(): string { return this.#plan.expires_at; }
+  get sessionId(): string { return this.#sessionId; }
+  get expiresAt(): string { return this.#expiresAt; }
 
   sendAudio(pcm: Uint8Array): void {
     if (!pcm.byteLength || pcm.byteLength % 2) throw new TypeError('Expected nonempty mono PCM16 at 16000 Hz.');
@@ -176,14 +185,15 @@ export class RealtimeSession {
   }
 
   async #event(type: string, sequence: number, data?: RealtimeFrame): Promise<void> {
-    const plan = this.#plan;
+    const telemetry = this.#telemetry;
+    if (!telemetry) return;
     try {
-      await fetch(plan.telemetry.endpoint, {
+      await fetch(telemetry.endpoint, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2000),
-        headers: {Authorization: `Bearer ${plan.telemetry.token}`, 'Content-Type': 'application/json'},
+        headers: {Authorization: `Bearer ${telemetry.token}`, 'Content-Type': 'application/json'},
         body: JSON.stringify({events: [{
           type, sequence, data, event_id: crypto.randomUUID(), created_at_ms: Date.now(),
-          session_id: plan.session_id, attempt_id: plan.attempt_id,
+          session_id: this.#sessionId, attempt_id: this.#attemptId,
         }]}),
       });
     } catch { /* Lifecycle events are best effort. The cell owns accounting. */ }
@@ -197,11 +207,14 @@ export class Realtime {
     if (typeof WebSocket === 'undefined') throw new Error('Realtime requires the global WebSocket API.');
     validateProviderToken(params.providerToken);
     const plan = await this.createPlan(params);
-    return RealtimeSession.open(plan, this.apiOrigin!, params);
+    return RealtimeSession.open(plan, this.apiOrigin!, {reportLifecycle: true, ...params});
   }
 
   /** Server-side operation. Return only this short-lived plan to your browser. */
   createPlan(params: Pick<RealtimeConnectParams, 'model' | 'idempotencyKey'>): Promise<RealtimePlan> {
+    if (!this.apiOrigin || new URL(this.apiOrigin).protocol !== 'https:') {
+      throw new TypeError('Provider-direct realtime requires an HTTPS API host.');
+    }
     if (!validModel.test(params.model)) throw new TypeError('Expected a Gemini Live model name.');
     return this.http.post<RealtimePlan>('/v1/session-plans', {
       kind: 'realtime', protocol: 'speko.voice.v0', protocol_revision: 3,

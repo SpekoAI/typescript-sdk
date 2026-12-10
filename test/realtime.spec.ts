@@ -90,3 +90,11 @@ it('rejects a foreign telemetry origin before opening the WebSocket', async () =
   }, 'https://cell.test', {providerToken: 'auth_tokens/provider'})).rejects.toThrow('outside the API origin');
   expect(Socket.instances).toHaveLength(0);
 });
+
+it('does not POST a plan with a durable key over HTTP', () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  const sdk = new Speko({apiKey: 'sk_speko_test', baseUrl: 'http://cell.test'});
+  expect(() => sdk.realtime.createPlan({model: 'gemini-test'})).toThrow('HTTPS');
+  expect(fetchMock).not.toHaveBeenCalled();
+});

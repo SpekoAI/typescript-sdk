@@ -37,7 +37,7 @@ Field names follow the router's wire (snake_case). Every call sends an `Idempote
 opens a Gemini Live WebSocket after the cell issues a BYOK plan. Supply an
 ephemeral Gemini Live token minted under your own Google project. The SDK
 sends it only to Google. The workspace needs a signed Google realtime route
-for BYOK.
+for BYOK and a Speko API key with `speko:execute`.
 
 For browser use, call `speko.realtime.createPlan({ model })` on your backend
 and pass its short-lived result, cell origin and your ephemeral provider
@@ -45,6 +45,9 @@ token to `RealtimeSession.open(plan, apiOrigin, { providerToken, ...options })`.
 the backend. Use `sendAudio` for mono 16 kHz PCM16, `commit` to mark the end of
 audio input, `onEvent` for provider frames, `sendToolResult` for calls seen in
 those frames and `close` when finished.
+`RealtimeSession.open` leaves lifecycle reporting off by default. To enable
+it from a browser, set `reportLifecycle: true` and have the cell operator
+allow the browser application's exact origin.
 
 ## Removed
 
