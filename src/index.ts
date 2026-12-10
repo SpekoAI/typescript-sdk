@@ -1,5 +1,12 @@
 export { Speko } from './lib/client.js';
 export {
+  RealtimeSession,
+  type RealtimeConnectParams,
+  type RealtimeFrame,
+  type RealtimeOptions,
+  type RealtimePlan,
+} from './lib/resources/realtime.js';
+export {
   SpekoApiError,
   SpekoAuthError,
   SpekoConfigError,

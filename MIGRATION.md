@@ -32,11 +32,29 @@ Native calls send an `Idempotency-Key`. Reuse `idempotencyKey` for a retry of th
 | `completeStream(...)` yielded legacy events | Yields the router's events with `type`: `response.created`, `response.item.added`, `response.text.delta`, `response.function_call_arguments.delta`, `response.item.completed`, `response.completed`. An `error` event throws `SpekoApiError`; a stream that closes without `response.completed` throws `STREAM_TRUNCATED` |
 | `intent`, `optimizeFor`, `region`, `constraints` | `routing`: `{ mode: 'auto', objective?, allow_providers?, deny_providers? }` or `{ mode: 'explicit', provider, model }` (or `model: "provider/model"` without `provider`). `mode` is required; an unknown mode or a bare explicit model raises `SpekoConfigError` before the request; the SDK sends only the chosen arm's fields |
 
+## Provider-direct realtime
+
+`speko.realtime.connect({ model, providerToken, instructions, tools, onEvent })`
+opens a Gemini Live WebSocket after the cell issues a BYOK plan. Supply an
+ephemeral Gemini Live token minted under your own Google project. The SDK
+sends it only to Google. The workspace needs a signed Google realtime route
+for BYOK and a Speko API key with `speko:execute`.
+
+For browser use, call `speko.realtime.createPlan({ model })` on your backend
+and pass its short-lived result, cell origin and your ephemeral provider
+token to `RealtimeSession.open(plan, apiOrigin, { providerToken, ...options })`. Keep the Speko API key on
+the backend. Use `sendAudio` for mono 16 kHz PCM16, `commit` to mark the end of
+audio input, `onEvent` for provider frames, `sendToolResult` for calls seen in
+those frames and `close` when finished.
+`RealtimeSession.open` leaves lifecycle reporting off by default. To enable
+it from a browser, set `reportLifecycle: true` and have the cell operator
+allow the browser application's exact origin.
+
 ## Removed
 
 | 0.x | Replacement |
 |---|---|
-| `realtime.connect(...)` | None in the SDK. For a browser voice session, create an s2s session (`POST /v1/sessions` with `mode: 's2s'`) on your backend and join it with `VoiceConversation` from `@spekoai/client` |
+| `toChatTool` | Pass `FunctionTool[]` (`{ name, description, parameters }`) to `complete`. `agents.tools.listChatTools` returns these definitions. |
 
 ## Platform resources (API host)
 
