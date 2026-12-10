@@ -90,7 +90,9 @@ export interface TranscribeStreamOptions {
   optimizeFor?: 'balanced' | 'accuracy' | 'latency' | 'cost';
   constraints?: { allowedProviders?: { stt?: string[] } };
   contentType?: string;
+  /** Compatibility hint reported in done.warnings. Use native transcribe for keyword bias. */
   keywords?: string[];
+  /** Compatibility hint reported in done.warnings. Use native transcribe for word timings. */
   wordTimestamps?: boolean;
   signal?: AbortSignal;
 }

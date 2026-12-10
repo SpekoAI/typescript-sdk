@@ -292,6 +292,7 @@ export class HttpClient {
         const events = drainSseEvents(buffer);
         buffer = events.remainder;
         for (const event of events.items) {
+          signal.throwIfAborted();
           yield event;
         }
       }

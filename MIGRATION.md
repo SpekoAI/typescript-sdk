@@ -19,14 +19,14 @@ The same key goes to both hosts. Nothing is sent to a host you did not set.
 
 ## Speech and LLM (router)
 
-Field names follow the router's wire (snake_case). Every call sends an `Idempotency-Key`; pass `idempotencyKey` to make a retry of the same request safe.
+Native calls send an `Idempotency-Key`. Reuse `idempotencyKey` for a retry of the same native request. The compatibility file event endpoint has no caller-controlled key, so retrying a lost response can charge for another execution.
 
 | 0.x | 1.0 |
 |---|---|
 | `transcribe(audio, { language, optimizeFor, region, ... })` took any container | `transcribe(wav, { language, routing })`. Use `options: { keywords, word_timestamps, diarization }` on eligible router models. These need the router release with native file transcription options. Audio must be a PCM16 WAV, at most 7,200 s and 64 MiB. The SDK checks only the RIFF/WAVE signature before upload (`SpekoConfigError`); the router validates the codec. Result: `{ text, segments, words, translation, route, usage }` |
-| `transcribeStream(audio, options)` | Uses the router’s file event endpoint. It yields route, final transcript and completion after processing the file. Compressed input requires a relay with a decoder. Use native `transcribe` for batch keyword bias and word times. |
+| `transcribeStream(audio, options, signal)` | Pass cancellation in `options.signal`. The file event endpoint yields route, final transcript and completion after processing the file. Compressed input requires a relay with a decoder. The route uses one `language` and omits the legacy regional hint, session ID, confidence and score-run metadata. `keywords` and `wordTimestamps` only produce warnings. Use native `transcribe` for batch keyword bias and word times. |
 | `synthesize(text, { language })` returned the provider's native format | `synthesize(text, { audio: { encoding, sample_rate_hz, channels }, voice, language, routing, provider_options })`. `audio` is required and the router returns raw audio in exactly that format. Result: `{ audio, contentType, provider, model, region, requestId, attemptId, characters }` |
-| `synthesizeStream(...)` | Pass the same options as `synthesize`. Await the response and iterate its raw audio chunks. Call `close()` to release an unread response. |
+| `synthesizeStream(..., signal)` | Pass the same options as `synthesize`, including cancellation as `options.signal`. Await the response and iterate its raw audio chunks. Call `close()` to release an unread response. |
 | `agents.tools.listChatTools(agentId)` | Returns router function definitions. Run tool calls in your application and send the results to `complete`. |
 | `complete({ messages, intent, tools })` | `complete({ input, max_output_tokens, routing, tools, response_format, temperature, top_p })`. `input` items are `{ type: 'message', role, content: [{ type: 'text', text }] }`, `function_call` and `function_result`. `max_output_tokens` is required. Result: `{ id, route, output, stop_reason, usage }` |
 | `completeStream(...)` yielded legacy events | Yields the router's events with `type`: `response.created`, `response.item.added`, `response.text.delta`, `response.function_call_arguments.delta`, `response.item.completed`, `response.completed`. An `error` event throws `SpekoApiError`; a stream that closes without `response.completed` throws `STREAM_TRUNCATED` |

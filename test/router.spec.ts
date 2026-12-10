@@ -408,10 +408,10 @@ it('serializes native file transcription options in the multipart request', asyn
   const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(router.transcription));
   vi.stubGlobal('fetch', fetchMock);
   const audio = new TextEncoder().encode('RIFFxxxxWAVE');
-  await speko().transcribe(audio, { options: { keywords: ['Speko'], word_timestamps: true, diarization: true } });
+  await speko().transcribe(audio, { options: { keywords: ['Speko'], word_timestamps: true, diarization: false } });
   const form = fetchMock.mock.calls[0]?.[1]?.body as FormData;
   expect(JSON.parse(await (form.get('request') as Blob).text())).toEqual({
-    options: { keywords: ['Speko'], word_timestamps: true, diarization: true },
+    options: { keywords: ['Speko'], word_timestamps: true, diarization: false },
   });
 });
 
@@ -431,4 +431,19 @@ it('streams file transcription events without turning the audio into JSON', asyn
   expect(result).toEqual(['meta', 'transcript', 'done']);
   expect(fetchMock.mock.calls[0]?.[0]).toBe('https://router.test/v1/transcribe');
   expect(await (fetchMock.mock.calls[0]?.[1]?.body as Blob).arrayBuffer()).toEqual(audio.buffer);
+});
+
+it('does not deliver already-buffered transcription events after cancellation', async () => {
+  const response = new Response(sse([
+    { event: 'meta', data: { provider: 'deepgram', model: 'nova-3' } },
+    { event: 'transcript', data: { text: 'hello', isFinal: true } },
+    { event: 'done', data: { text: 'hello', provider: 'deepgram', model: 'nova-3' } },
+  ]));
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(response));
+  const abort = new AbortController();
+  const stream = speko().transcribeStream(new Uint8Array([1]), { language: 'en', signal: abort.signal });
+  expect((await stream.next()).value).toMatchObject({ type: 'meta' });
+  abort.abort();
+  await expect(stream.next()).rejects.toMatchObject({ name: 'AbortError' });
+  expect(response.body?.locked).toBe(false);
 });

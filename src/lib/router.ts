@@ -51,8 +51,8 @@ export class RouterCalls {
     const { keywords, word_timestamps, diarization } = options.options ?? {};
     const batchOptions = {
       ...(keywords?.length && { keywords }),
-      ...(word_timestamps === true && { word_timestamps }),
-      ...(diarization === true && { diarization }),
+      ...(word_timestamps !== undefined && { word_timestamps }),
+      ...(diarization !== undefined && { diarization }),
     };
     if (Object.keys(batchOptions).length) request['options'] = batchOptions;
 
@@ -107,6 +107,7 @@ export class RouterCalls {
       }
       yield frame;
     }
+    signal?.throwIfAborted();
     if (!done) throw new SpekoApiError('Transcription stream ended without done', 0, 'STREAM_TRUNCATED');
     yield done;
   }
