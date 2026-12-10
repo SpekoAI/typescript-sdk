@@ -458,6 +458,18 @@ export interface SessionTranscript {
   timings?: SessionTranscriptEntry[];
 }
 
+export type SessionStreamEvent =
+  | { type: 'status'; status: string; endedAt: string | null }
+  | { type: 'transcript'; turn: SessionTranscriptEntry }
+  | { type: 'end'; reason: 'session_ended' };
+
+export interface SessionStreamOptions {
+  /** Resume after a saved turn index with the cursor `"<lastTurnIndex>:0"`. */
+  cursor?: string;
+  /** Abort to stop reading or reconnecting. */
+  signal?: AbortSignal;
+}
+
 // ─── Phone numbers ───────────────────────────────────────────────────
 
 export type PhoneNumberDirection = 'inbound' | 'outbound' | 'both';

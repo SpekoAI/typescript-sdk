@@ -106,6 +106,8 @@ export type {
   ScheduledCallbackStatus,
   SendCallMessageParams,
   SendCallMessageResult,
+  SessionStreamEvent,
+  SessionStreamOptions,
   SessionTranscript,
   SessionTranscriptEntry,
   SmsBatch,
