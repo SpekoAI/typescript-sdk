@@ -3,28 +3,130 @@ import type { RealtimeFrame } from './realtime.js';
 const sampleRate = 24000;
 const setupTimeout = 10_000;
 
+/**
+ * Browser media primitives are described structurally so importing the SDK
+ * remains type-safe in Node-only projects whose TypeScript libs omit `dom`.
+ * The constructors are still resolved from the real browser global at runtime.
+ */
+interface BrowserMediaStreamTrack {
+  readonly kind?: string;
+  stop(): void;
+}
+
+interface BrowserMediaStream {
+  getAudioTracks(): BrowserMediaStreamTrack[];
+}
+
+interface BrowserAudioBuffer {
+  readonly duration: number;
+  getChannelData(channel: number): Float32Array;
+}
+
+interface BrowserAudioBufferSource {
+  buffer: BrowserAudioBuffer | null;
+  connect(destination: unknown): void;
+  disconnect(): void;
+  start(when?: number): void;
+  addEventListener(
+    type: 'ended',
+    listener: () => void,
+    options?: { readonly once?: boolean },
+  ): void;
+}
+
+interface BrowserAudioSource {
+  connect(destination: unknown): void;
+  disconnect(): void;
+}
+
+interface BrowserAudioProcessor {
+  onaudioprocess:
+    | ((event: { readonly inputBuffer: { getChannelData(channel: number): Float32Array } }) => void)
+    | null;
+  connect(destination: unknown): void;
+  disconnect(): void;
+}
+
+interface BrowserAudioDestination {
+  readonly stream: BrowserMediaStream;
+}
+
+interface BrowserAudioContext {
+  readonly currentTime: number;
+  readonly destination: unknown;
+  readonly sampleRate: number;
+  createBuffer(channels: number, length: number, sampleRate: number): BrowserAudioBuffer;
+  createBufferSource(): BrowserAudioBufferSource;
+  createMediaStreamDestination(): BrowserAudioDestination;
+  createMediaStreamSource(stream: unknown): BrowserAudioSource;
+  createScriptProcessor(
+    bufferSize: number,
+    inputChannels: number,
+    outputChannels: number,
+  ): BrowserAudioProcessor;
+  close(): Promise<void>;
+  resume(): Promise<void>;
+}
+
+interface BrowserDataChannel {
+  readonly readyState: string;
+  addEventListener(type: string, listener: (event: { readonly data?: unknown }) => void): void;
+  close(): void;
+  send(data: string): void;
+}
+
+interface BrowserPeerConnection {
+  readonly connectionState: string;
+  readonly localDescription: { readonly sdp?: string } | null;
+  addEventListener(
+    type: string,
+    listener: (event: { readonly track?: BrowserMediaStreamTrack }) => void,
+  ): void;
+  addTrack(track: BrowserMediaStreamTrack, stream: BrowserMediaStream): void;
+  close(): void;
+  createDataChannel(label: string): BrowserDataChannel;
+  createOffer(): Promise<unknown>;
+  setLocalDescription(description: unknown): Promise<void>;
+  setRemoteDescription(description: {
+    readonly type: 'answer';
+    readonly sdp: string;
+  }): Promise<void>;
+}
+
+interface BrowserRealtimeGlobals {
+  readonly AudioContext?: new (options?: { readonly sampleRate?: number }) => BrowserAudioContext;
+  readonly MediaStream?: new (tracks?: readonly BrowserMediaStreamTrack[]) => unknown;
+  readonly RTCPeerConnection?: new () => BrowserPeerConnection;
+}
+
+function browserRealtimeGlobals(): BrowserRealtimeGlobals {
+  return globalThis as unknown as BrowserRealtimeGlobals;
+}
+
 export class OpenAIWebRTC {
-  #channel?: RTCDataChannel;
-  #context?: AudioContext;
-  #input?: MediaStreamAudioDestinationNode;
-  #output?: MediaStreamAudioSourceNode;
-  #processor?: ScriptProcessorNode;
+  #channel?: BrowserDataChannel;
+  #context?: BrowserAudioContext;
+  #input?: BrowserAudioDestination;
+  #output?: BrowserAudioSource;
+  #processor?: BrowserAudioProcessor;
   #scheduledAt = 0;
   #closed = false;
 
-  private constructor(private readonly peer: RTCPeerConnection, private readonly onClose: () => void) {}
+  private constructor(private readonly peer: BrowserPeerConnection, private readonly onClose: () => void) {}
 
-  static requireSupport(): void {
-    if (typeof RTCPeerConnection === 'undefined' || typeof AudioContext === 'undefined') {
+  static requireSupport() {
+    const {RTCPeerConnection, AudioContext, MediaStream} = browserRealtimeGlobals();
+    if (!RTCPeerConnection || !AudioContext || !MediaStream) {
       throw new Error('OpenAI Realtime requires browser WebRTC and Web Audio support.');
     }
+    return {RTCPeerConnection, AudioContext, MediaStream};
   }
 
   static async open(
     endpoint: string, token: string, setup: string,
     onEvent: (frame: RealtimeFrame) => void, onClose: () => void,
   ): Promise<OpenAIWebRTC> {
-    this.requireSupport();
+    const {RTCPeerConnection, AudioContext, MediaStream} = this.requireSupport();
     const peer = new RTCPeerConnection();
     const connection = new OpenAIWebRTC(peer, onClose);
     const abort = new AbortController();
@@ -74,7 +176,7 @@ export class OpenAIWebRTC {
         });
       });
       peer.addEventListener('track', event => {
-        if (event.track.kind !== 'audio' || connection.#closed || connection.#output) return;
+        if (event.track?.kind !== 'audio' || connection.#closed || connection.#output) return;
         connection.#output = context.createMediaStreamSource(new MediaStream([event.track]));
         const processor = context.createScriptProcessor(2048, 1, 1);
         connection.#processor = processor;
@@ -87,6 +189,7 @@ export class OpenAIWebRTC {
         processor.connect(context.destination);
       });
       await Promise.all([accepted, exchangeSDP(peer, endpoint, token, abort.signal)]);
+      connection.assertOpen();
       void context.resume().catch(() => undefined);
       return connection;
     } catch (error) {
@@ -130,7 +233,7 @@ export class OpenAIWebRTC {
     this.#closed = true;
     this.#channel?.close();
     this.peer.close();
-    this.#input?.stream.getTracks().forEach(track => track.stop());
+    this.#input?.stream.getAudioTracks().forEach(track => track.stop());
     this.#output?.disconnect();
     this.#processor?.disconnect();
     void this.#context?.close().catch(() => undefined);
@@ -138,7 +241,7 @@ export class OpenAIWebRTC {
   }
 }
 
-async function exchangeSDP(peer: RTCPeerConnection, endpoint: string, token: string, signal: AbortSignal): Promise<void> {
+async function exchangeSDP(peer: BrowserPeerConnection, endpoint: string, token: string, signal: AbortSignal): Promise<void> {
   await peer.setLocalDescription(await peer.createOffer());
   const offer = peer.localDescription?.sdp;
   if (!offer) throw new Error('OpenAI Realtime offer has no SDP.');

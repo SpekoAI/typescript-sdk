@@ -229,3 +229,59 @@ it('refuses a managed xAI plan and a substituted provider endpoint before dialin
   }, 'https://cell.test', {providerToken: 'customer-token'})).rejects.toThrow('usable');
   expect(Socket.instances).toHaveLength(0);
 });
+
+it('opens a BYOK OpenAI data channel and sends the customer token only to SDP signaling', async () => {
+  const sent: unknown[] = [];
+  const channel = new EventTarget() as EventTarget & {
+    readyState: string; send: (payload: string) => void; close: () => void;
+  };
+  channel.readyState = 'open';
+  channel.send = payload => {
+    const frame = JSON.parse(payload);
+    sent.push(frame);
+    if (frame.type === 'session.update') {
+      channel.dispatchEvent(new MessageEvent('message', {data: '{"type":"session.updated"}'}));
+    }
+  };
+  channel.close = vi.fn();
+  const track = {kind: 'audio', stop: vi.fn()};
+  const stream = {getAudioTracks: () => [track]};
+  const close = vi.fn();
+  const postSDP = vi.fn(async (_url: string, _init?: RequestInit) => new Response('answer', {status: 201}));
+  const setRemoteDescription = vi.fn(async (_answer: object) => { channel.dispatchEvent(new Event('open')); });
+  vi.stubGlobal('fetch', postSDP);
+  vi.stubGlobal('MediaStream', class {});
+  vi.stubGlobal('AudioContext', class {
+    createMediaStreamDestination() { return {stream}; }
+    resume = async () => {};
+    close = async () => {};
+  });
+  vi.stubGlobal('RTCPeerConnection', class extends EventTarget {
+    localDescription?: {sdp: string};
+    addTrack = vi.fn();
+    close = close;
+    createDataChannel() { return channel; }
+    async createOffer() { return {sdp: 'offer'}; }
+    async setLocalDescription(offer: {sdp: string}) { this.localDescription = offer; }
+    setRemoteDescription = setRemoteDescription;
+  });
+  const session = await RealtimeSession.open({...plan(), route: {
+    provider: 'openai', adapter: 'openai.realtime.v1', transport: 'webrtc',
+    endpoint: 'https://api.openai.com/v1/realtime/calls', model: 'gpt-realtime',
+  }}, 'https://cell.test', {providerToken: 'ek_customer'});
+  expect(session.inputSampleRate).toBe(24000);
+  session.sendToolResult('lookup', {ok: true});
+  expect(sent).toEqual([
+    expect.objectContaining({type: 'session.update'}),
+    {type: 'conversation.item.create', item: {type: 'function_call_output', call_id: 'lookup', output: '{"ok":true}'}},
+    {type: 'response.create'},
+  ]);
+  expect(setRemoteDescription).toHaveBeenCalledWith({type: 'answer', sdp: 'answer'});
+  expect(postSDP).toHaveBeenCalledExactlyOnceWith('https://api.openai.com/v1/realtime/calls', expect.objectContaining({
+    method: 'POST', redirect: 'error', body: 'offer',
+    headers: {Authorization: 'Bearer ek_customer', 'Content-Type': 'application/sdp'},
+  }));
+  await session.close();
+  expect(track.stop).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+});
