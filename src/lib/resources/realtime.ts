@@ -1,9 +1,22 @@
 import { USER_AGENT, type HttpClient } from '../http.js';
+import { OpenAIWebRTC } from './realtime-webrtc.js';
 
-const adapter = 'google.live.v1';
-const providerEndpoint = 'wss://generativelanguage.googleapis.com/ws/' +
-  'google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
-const validModel = /^(?:models\/)?[a-zA-Z0-9._-]{1,128}$/;
+const routes = {
+  google: {
+    adapter: 'google.live.v1', transport: 'websocket', rate: 16000,
+    endpoint: 'wss://generativelanguage.googleapis.com/ws/' +
+      'google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+  },
+  xai: {adapter: 'xai.realtime.v1', transport: 'websocket', rate: 24000, endpoint: 'wss://api.x.ai/v1/realtime'},
+  openai: {adapter: 'openai.realtime.v1', transport: 'webrtc', rate: 24000, endpoint: 'https://api.openai.com/v1/realtime/calls'},
+} as const;
+
+export type RealtimeProvider = keyof typeof routes;
+const validModel = /^[a-zA-Z0-9._-]{1,128}$/;
+
+function modelName(provider: RealtimeProvider, model: string): string {
+  return provider === 'google' ? model.replace(/^models\//, '') : model;
+}
 
 export interface RealtimePlan {
   readonly session_id: string;
@@ -15,9 +28,9 @@ export interface RealtimePlan {
     readonly credential_source: 'byok' | 'managed';
   };
   readonly route: {
-    readonly provider: 'google';
-    readonly adapter: typeof adapter;
-    readonly transport: 'websocket';
+    readonly provider: RealtimeProvider;
+    readonly adapter: typeof routes[RealtimeProvider]['adapter'];
+    readonly transport: 'websocket' | 'webrtc';
     readonly endpoint: string;
     readonly model: string;
     readonly voice?: string;
@@ -31,6 +44,7 @@ export interface RealtimePlan {
 
 export type RealtimeFrame = Record<string, unknown>;
 export interface RealtimeOptions {
+  /** Short-lived token minted by your provider account. */
   readonly providerToken?: string;
   /** Send BYOK lifecycle events. Managed sessions always report usage. Browser apps need a signed CORS origin. */
   readonly reportLifecycle?: boolean;
@@ -39,22 +53,27 @@ export interface RealtimeOptions {
   readonly onEvent?: (frame: RealtimeFrame) => void;
 }
 export interface RealtimeConnectParams extends RealtimeOptions {
+  readonly provider?: RealtimeProvider;
   readonly model: string;
   readonly idempotencyKey?: string;
 }
 
 function validatePlan(plan: RealtimePlan, apiOrigin: string): URL {
   const route = plan?.route;
+  const spec = route && Object.hasOwn(routes, route.provider) ? routes[route.provider] : undefined;
+  const label = route?.provider === 'google' ? 'Gemini Live' : 'provider-direct';
   if (plan?.execution?.placement !== 'client' || plan.execution.provider_route !== 'provider_direct' ||
-      route?.provider !== 'google' || route.adapter !== adapter ||
-      route.transport !== 'websocket' || route.endpoint !== providerEndpoint || !validModel.test(route.model) ||
+      !route || !spec || route.adapter !== spec.adapter ||
+      route.transport !== spec.transport || route.endpoint !== spec.endpoint ||
+      typeof route.model !== 'string' || !validModel.test(modelName(route.provider, route.model)) ||
       !(Date.parse(plan.expires_at) > Date.now())) {
-    throw new TypeError('The cell did not issue a usable Gemini Live client plan.');
+    throw new TypeError(`The cell did not issue a usable ${label} client plan.`);
   }
   if (plan.execution.credential_source === 'managed') {
+    if (route.provider !== 'google') throw new TypeError('Managed direct realtime is supported only for Gemini Live.');
     const credential = route.credential;
     const usage = plan.reservation?.usage;
-    const interval = plan.telemetry.flush_interval_ms;
+    const interval = plan.telemetry?.flush_interval_ms;
     if (credential?.kind !== 'bearer' || !(Date.parse(credential.expires_at) > Date.now()) ||
         usage?.unit !== 'duration_seconds' || !Number.isSafeInteger(usage.authorized_units * 1000) ||
         usage.authorized_units <= 0 || interval === undefined || !Number.isInteger(interval) ||
@@ -62,7 +81,7 @@ function validatePlan(plan: RealtimePlan, apiOrigin: string): URL {
       throw new TypeError('The cell did not issue a usable managed Gemini Live credential and allowance.');
     }
   } else if (plan.execution.credential_source !== 'byok' || route.credential !== undefined) {
-    throw new TypeError('The cell did not issue a usable BYOK Gemini Live client plan.');
+    throw new TypeError(`The cell did not issue a usable BYOK ${label} client plan.`);
   }
   const telemetry = new URL(plan.telemetry.endpoint);
   if (telemetry.protocol !== 'https:' || telemetry.origin !== new URL(apiOrigin).origin ||
@@ -73,11 +92,13 @@ function validatePlan(plan: RealtimePlan, apiOrigin: string): URL {
   return telemetry;
 }
 
-/** Provider-direct Gemini Live PCM16 and tool control with a cell-issued or customer token. */
+/** Provider-direct PCM16 and tool control. */
 export class RealtimeSession {
-  readonly inputSampleRate = 16000;
+  readonly inputSampleRate: 16000 | 24000;
   readonly outputSampleRate = 24000;
-  #socket: WebSocket;
+  #socket?: WebSocket;
+  #webrtc?: OpenAIWebRTC;
+  #provider: RealtimeProvider;
   #sessionId: string;
   #attemptId: string;
   #expiresAt: string;
@@ -90,8 +111,9 @@ export class RealtimeSession {
   #reportTimer: ReturnType<typeof setInterval> | undefined;
   #sequence = 1;
 
-  private constructor(socket: WebSocket, plan: RealtimePlan, endpoint: URL, reportLifecycle: boolean) {
-    this.#socket = socket;
+  private constructor(plan: RealtimePlan, endpoint: URL, reportLifecycle: boolean) {
+    this.#provider = plan.route.provider;
+    this.inputSampleRate = routes[this.#provider].rate;
     this.#sessionId = plan.session_id;
     this.#attemptId = plan.attempt_id;
     this.#expiresAt = plan.expires_at;
@@ -106,35 +128,45 @@ export class RealtimeSession {
     const managed = plan.execution.credential_source === 'managed';
     if (managed && options.providerToken !== undefined) throw new TypeError('A managed plan supplies its own provider token.');
     const token = managed ? plan.route.credential?.value : options.providerToken;
-    validateProviderToken(token);
-    const url = new URL(providerEndpoint);
-    url.searchParams.set('access_token', token);
+    const {provider, model, endpoint} = plan.route;
+    validateProviderToken(provider, token);
+    const session = new RealtimeSession(plan, telemetry, options.reportLifecycle === true);
+    const started = performance.now();
+    if (provider === 'openai') {
+      session.#webrtc = await OpenAIWebRTC.open(endpoint, token, JSON.stringify(sessionUpdate(plan, options)),
+        frame => options.onEvent?.(frame), () => { void session.#finish(); });
+      session.#reportOpened(started);
+      return session;
+    }
+    const url = new URL(endpoint);
+    url.searchParams.set(provider === 'google' ? 'access_token' : 'model', provider === 'google' ? token : model);
     const generationConfig = {
       responseModalities: ['AUDIO'],
       ...(plan.route.model.endsWith('-extended-thinking') ? {thinkingConfig: {thinkingLevel: 'low'}} : {}),
       ...(plan.route.voice ? {speechConfig: {voiceConfig: {prebuiltVoiceConfig: {voiceName: plan.route.voice}}}} : {}),
     };
-    const payload = JSON.stringify({setup: {
+    const payload = JSON.stringify(provider === 'xai' ? sessionUpdate(plan, options) : {setup: {
       model: `models/${plan.route.model.replace(/^models\//, '')}`,
       generationConfig, inputAudioTranscription: {}, outputAudioTranscription: {},
       ...(options.instructions === undefined ? {} : {systemInstruction: {parts: [{text: options.instructions}]}}),
       ...(options.tools?.length ? {tools: [{functionDeclarations: options.tools}]} : {}),
     }});
-    const started = performance.now();
     const flushInterval = plan.telemetry.flush_interval_ms;
-    const socket = new WebSocket(url);
+    const socket = provider === 'xai' ? new WebSocket(url, [`xai-client-secret.${token}`]) : new WebSocket(url);
     socket.binaryType = 'arraybuffer';
-    const session = new RealtimeSession(socket, plan, telemetry, options.reportLifecycle === true);
+    session.#socket = socket;
     await new Promise<void>((resolve, reject) => {
       const fail = () => {
         clearTimeout(timer);
-        reject(new Error('Gemini Live did not accept the session setup.'));
+        reject(new Error(`${provider === 'google' ? 'Gemini Live' : 'xAI Realtime'} did not accept the session setup.`));
       };
       const timer = setTimeout(() => {
         fail();
         socket.close();
       }, 10_000);
-      socket.addEventListener('error', () => { if (!session.#ready) fail(); });
+      socket.addEventListener('error', () => {
+        if (!session.#ready) { fail(); socket.close(); }
+      });
       socket.addEventListener('close', () => {
         if (!session.#ready) fail();
         if (session.#ready || (managed && session.#connectedAt !== undefined)) void session.#finish();
@@ -154,12 +186,13 @@ export class RealtimeSession {
           if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return;
         } catch { return; }
         if (!session.#ready) {
-          if (!Object.hasOwn(frame, 'setupComplete')) { fail(); socket.close(); return; }
+          if (provider === 'xai' && frame.type !== 'session.updated' && frame.type !== 'error') return;
+          if (provider === 'google' ? !Object.hasOwn(frame, 'setupComplete') : frame.type === 'error') {
+            fail(); socket.close(); return;
+          }
           session.#ready = true;
           clearTimeout(timer);
-          void session.#report(() => [session.#event('session.opened', {
-            provider_open_ms: Math.max(0, Math.floor(performance.now() - started)),
-          })]);
+          session.#reportOpened(started);
           resolve();
           return;
         }
@@ -183,17 +216,39 @@ export class RealtimeSession {
   get expiresAt(): string { return this.#expiresAt; }
 
   sendAudio(pcm: Uint8Array): void {
-    if (!pcm.byteLength || pcm.byteLength % 2) throw new TypeError('Expected nonempty mono PCM16 at 16000 Hz.');
+    if (!pcm.byteLength || pcm.byteLength % 2) {
+      throw new TypeError(`Expected nonempty mono PCM16 at ${this.inputSampleRate} Hz.`);
+    }
+    if (this.#webrtc) { this.#webrtc.sendAudio(pcm); return; }
     let binary = '';
     for (let offset = 0; offset < pcm.length; offset += 8192) {
       binary += String.fromCharCode(...pcm.subarray(offset, offset + 8192));
     }
-    this.#send({realtimeInput: {audio: {mimeType: 'audio/pcm;rate=16000', data: btoa(binary)}}});
+    this.#send(this.#provider === 'xai'
+      ? {type: 'input_audio_buffer.append', audio: btoa(binary)}
+      : {realtimeInput: {audio: {mimeType: 'audio/pcm;rate=16000', data: btoa(binary)}}});
   }
 
-  commit(): void { this.#send({realtimeInput: {audioStreamEnd: true}}); }
+  /** OpenAI's WebRTC track goes silent between chunks; server VAD ends the turn. */
+  commit(): void {
+    if (this.#provider === 'openai') { this.#webrtc!.assertOpen(); return; }
+    if (this.#provider === 'xai') {
+      this.#send({type: 'input_audio_buffer.commit'});
+      this.#send({type: 'response.create'});
+      return;
+    }
+    this.#send({realtimeInput: {audioStreamEnd: true}});
+  }
 
   sendToolResult(callId: string, output: unknown): void {
+    if (this.#provider !== 'google') {
+      this.#send({type: 'conversation.item.create', item: {
+        type: 'function_call_output', call_id: callId,
+        output: typeof output === 'string' ? output : JSON.stringify(output ?? null),
+      }});
+      this.#send({type: 'response.create'});
+      return;
+    }
     const name = this.#tools.get(callId);
     if (!name) throw new TypeError('Unknown or cancelled Gemini Live tool call.');
     const response = output && typeof output === 'object' && !Array.isArray(output) ? output : {result: output};
@@ -203,12 +258,23 @@ export class RealtimeSession {
 
   async close(): Promise<void> {
     const finished = this.#finish();
-    try { this.#socket.close(1000, 'client_closed'); } finally { await finished; }
+    try {
+      this.#webrtc?.close();
+      this.#socket?.close(1000, 'client_closed');
+    } finally { await finished; }
   }
 
   #send(frame: RealtimeFrame): void {
-    if (this.#finished || this.#socket.readyState !== WebSocket.OPEN) throw new Error('Realtime session is closed.');
+    if (this.#finished) throw new Error('Realtime session is closed.');
+    if (this.#webrtc) { this.#webrtc.send(JSON.stringify(frame)); return; }
+    if (this.#socket?.readyState !== WebSocket.OPEN) throw new Error('Realtime session is closed.');
     this.#socket.send(JSON.stringify(frame));
+  }
+
+  #reportOpened(started: number): void {
+    void this.#report(() => [this.#event('session.opened', {
+      provider_open_ms: Math.max(0, Math.floor(performance.now() - started)),
+    })]);
   }
 
   #finish(): Promise<void> {
@@ -261,30 +327,42 @@ export class Realtime {
   constructor(private readonly http: HttpClient, private readonly apiOrigin: string | undefined) {}
 
   async connect(params: RealtimeConnectParams): Promise<RealtimeSession> {
-    if (typeof WebSocket === 'undefined') throw new Error('Realtime requires the global WebSocket API.');
-    if (params.providerToken !== undefined) validateProviderToken(params.providerToken);
+    const provider = params.provider ?? 'google';
+    if (provider === 'openai') OpenAIWebRTC.requireSupport();
+    else if (typeof WebSocket === 'undefined') throw new Error('Realtime requires the global WebSocket API.');
     const credentialSource = params.providerToken === undefined ? 'managed' : 'byok';
+    if (credentialSource === 'byok') validateProviderToken(provider, params.providerToken);
     const plan = await this.createPlan({...params, credentialSource});
-    if (plan.execution.credential_source !== credentialSource) throw new TypeError('Unexpected realtime credential source.');
+    if (plan.execution.credential_source !== credentialSource || plan.route.provider !== provider ||
+        modelName(provider, plan.route.model) !== modelName(provider, params.model)) {
+      throw new TypeError('Unexpected realtime plan route or credential source.');
+    }
     return RealtimeSession.open(plan, this.apiOrigin!, {reportLifecycle: true, ...params});
   }
 
   /** Server-side operation. Return only this short-lived plan to your browser. */
-  createPlan(params: Pick<RealtimeConnectParams, 'model' | 'idempotencyKey'> & {readonly credentialSource?: 'managed' | 'byok'}): Promise<RealtimePlan> {
+  createPlan(params: Pick<RealtimeConnectParams, 'provider' | 'model' | 'idempotencyKey'> & {readonly credentialSource?: 'managed' | 'byok'}): Promise<RealtimePlan> {
     if (!this.apiOrigin || new URL(this.apiOrigin).protocol !== 'https:') {
       throw new TypeError('Provider-direct realtime requires an HTTPS API host.');
     }
-    if (!validModel.test(params.model)) throw new TypeError('Expected a Gemini Live model name.');
+    const provider = params.provider ?? 'google';
+    if (!Object.hasOwn(routes, provider)) throw new TypeError('Unsupported realtime provider.');
+    const route = routes[provider];
+    const model = modelName(provider, params.model);
+    if (!validModel.test(model)) throw new TypeError('Invalid realtime model name.');
+    if (params.credentialSource === 'managed' && provider !== 'google') {
+      throw new TypeError('Managed direct realtime is supported only for Gemini Live.');
+    }
     return this.http.post<RealtimePlan>('/v1/session-plans', {
       kind: 'realtime', protocol: 'speko.voice.v0', protocol_revision: 3,
       runtime: {
         name: 'typescript-sdk-realtime', version: USER_AGENT.split('/').at(-1),
         instance_id: 'typescript-sdk-realtime', placement: 'client',
-        provider_routes: ['provider_direct'], adapters: [adapter],
+        provider_routes: ['provider_direct'], adapters: [route.adapter],
       },
       execution: {provider_route: 'provider_direct', credential_source: params.credentialSource ?? 'byok', relay_policy: 'forbidden'},
-      request: {provider: 'google', model: params.model.replace(/^models\//, '')},
-      media: {encoding: 'pcm_s16le', sample_rate_hz: 16000, channels: 1},
+      request: {provider, model},
+      media: {encoding: 'pcm_s16le', sample_rate_hz: route.rate, channels: 1},
     }, undefined, {
       'Idempotency-Key': params.idempotencyKey ?? crypto.randomUUID(),
       'Speko-Protocol-Revision': '3',
@@ -292,8 +370,27 @@ export class Realtime {
   }
 }
 
-function validateProviderToken(token: string | undefined): asserts token is string {
-  if (typeof token !== 'string' || !/^auth_tokens\/[^\s/?#]+$/.test(token)) {
-    throw new TypeError('Expected a Gemini Live ephemeral token.');
+function validateProviderToken(provider: RealtimeProvider, token: string | undefined): asserts token is string {
+  const pattern = provider === 'google' ? /^auth_tokens\/[^\s/?#]+$/ :
+    provider === 'openai' ? /^ek_[a-zA-Z0-9_-]+$/ : /^[a-zA-Z0-9._~-]+$/;
+  if (typeof token !== 'string' || !pattern.test(token)) {
+    throw new TypeError(provider === 'google' ? 'Expected a Gemini Live ephemeral token.' : 'Expected a provider ephemeral token.');
   }
+}
+
+function sessionUpdate(plan: RealtimePlan, options: RealtimeOptions): RealtimeFrame {
+  const {provider, voice} = plan.route;
+  const format = {type: 'audio/pcm', rate: 24000};
+  const tools = options.tools?.map(tool => ({...tool, type: 'function'}));
+  const audio = provider === 'xai'
+    ? {input: {format}, output: {format}}
+    : {input: {format, transcription: {model: 'gpt-4o-mini-transcribe'}, turn_detection: {type: 'server_vad'}},
+        output: {format, ...(voice ? {voice} : {})}};
+  return {type: 'session.update', session: {
+    ...(provider === 'xai' ? {turn_detection: null, ...(voice ? {voice} : {})} :
+      {type: 'realtime', output_modalities: ['audio']}),
+    audio,
+    ...(options.instructions === undefined ? {} : {instructions: options.instructions}),
+    ...(tools?.length ? {tools, tool_choice: 'auto'} : {}),
+  }};
 }

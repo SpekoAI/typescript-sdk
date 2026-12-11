@@ -24,13 +24,16 @@ class Socket extends EventTarget {
   readonly readyState = Socket.OPEN;
   binaryType = '';
 
-  constructor(readonly url: URL) {
+  constructor(readonly url: URL, readonly protocols?: string[]) {
     super();
     Socket.instances.push(this);
     queueMicrotask(() => {
       this.dispatchEvent(new Event('open'));
       if (Socket.closesDuringSetup) this.close();
-      else this.accept({setupComplete: {}});
+      else if (url.hostname === 'api.x.ai') {
+        this.accept({type: 'session.created'});
+        this.accept({type: 'session.updated'});
+      } else this.accept({setupComplete: {}});
     });
   }
 
@@ -180,4 +183,49 @@ it('opens browser BYOK without telemetry or a UUID API', async () => {
   const session = await RealtimeSession.open(plan(), 'https://cell.test', {providerToken: 'auth_tokens/test'});
   await session.close();
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+const xaiRoute = {
+  provider: 'xai', adapter: 'xai.realtime.v1', transport: 'websocket',
+  endpoint: 'wss://api.x.ai/v1/realtime', model: 'grok-voice-3.0',
+} as const;
+
+it('keeps the customer token out of Cell admission and supports xAI audio and tools', async () => {
+  vi.stubGlobal('WebSocket', Socket);
+  const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => url.endsWith('/session-plans')
+    ? Response.json({...plan(), route: xaiRoute})
+    : new Response(null, {status: 204}));
+  vi.stubGlobal('fetch', fetchMock);
+  const sdk = new Speko({apiKey: 'sk_speko_test', baseUrl: 'https://cell.test'});
+  const token = 'xai-realtime-client-secret-test';
+  const session = await sdk.realtime.connect({provider: 'xai', model: xaiRoute.model, providerToken: token});
+  const [socket] = Socket.instances;
+  expect(socket?.url.href).toBe(xaiRoute.endpoint + '?model=grok-voice-3.0');
+  expect(socket?.protocols).toEqual([`xai-client-secret.${token}`]);
+  const body = String(fetchMock.mock.calls[0]?.[1]?.body);
+  expect(body).not.toContain(token);
+  expect(JSON.parse(body)).toMatchObject({
+    runtime: {adapters: ['xai.realtime.v1']}, request: {provider: 'xai', model: xaiRoute.model},
+    media: {sample_rate_hz: 24000}, execution: {credential_source: 'byok'},
+  });
+  expect(session.inputSampleRate).toBe(24000);
+  session.sendAudio(new Uint8Array([1, 2]));
+  session.commit();
+  session.sendToolResult('tool', {ok: true});
+  expect(socket?.sent.map(frame => (frame as {type: string}).type)).toEqual([
+    'session.update', 'input_audio_buffer.append', 'input_audio_buffer.commit',
+    'response.create', 'conversation.item.create', 'response.create',
+  ]);
+  await session.close();
+});
+
+it('refuses a managed xAI plan and a substituted provider endpoint before dialing', async () => {
+  vi.stubGlobal('WebSocket', Socket);
+  await expect(RealtimeSession.open({
+    ...plan(), route: xaiRoute, execution: {...plan().execution, credential_source: 'managed'},
+  }, 'https://cell.test')).rejects.toThrow('Managed direct realtime');
+  await expect(RealtimeSession.open({
+    ...plan(), route: {...xaiRoute, endpoint: 'wss://outside.test/v1/realtime'},
+  }, 'https://cell.test', {providerToken: 'customer-token'})).rejects.toThrow('usable');
+  expect(Socket.instances).toHaveLength(0);
 });

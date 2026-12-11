@@ -34,27 +34,35 @@ Native calls send an `Idempotency-Key`. Reuse `idempotencyKey` for a retry of th
 
 ## Provider-direct realtime
 
-`speko.realtime.connect({ model, providerToken, instructions, tools, onEvent })`
-opens a Gemini Live WebSocket after the cell issues a BYOK plan. Supply an
-ephemeral Gemini Live token minted under your own Google project. The SDK
-sends it only to Google. The workspace needs a signed Google realtime route
-for BYOK and a Speko API key with `speko:execute`. Omit `providerToken` to use
-a managed route and let the cell issue a single-use credential. Managed sessions
-send cumulative connected time and a final report at close, capped at the
-plan's authorized duration.
+`speko.realtime.connect({ provider, model, providerToken, instructions, tools, onEvent })`
+requests a client-placement plan from the cell. The workspace needs the exact
+provider and model in the cell's signed BYOK routes and a Speko API key with
+`speko:execute`. Mint `providerToken` in your own provider account. The SDK
+sends it only to the selected provider. The default provider is `google`.
 
-For browser use, call `speko.realtime.createPlan({ model })` on your backend
-and pass its short-lived result, cell origin and your ephemeral provider
-token to `RealtimeSession.open(plan, apiOrigin, { providerToken, ...options })`. Keep the Speko API key on
-the backend. Use `sendAudio` for mono 16 kHz PCM16, `commit` to mark the end of
-audio input, `onEvent` for provider frames, `sendToolResult` for calls seen in
-those frames and `close` when finished.
-`RealtimeSession.open` leaves lifecycle reporting off by default. To enable
-it from a browser, set `reportLifecycle: true` and have the cell operator
-allow the browser application's exact origin. To use managed realtime from a
-browser, request `createPlan({ model, credentialSource: 'managed' })` and pass
-the short-lived plan to `RealtimeSession.open` without a provider token.
-Managed browser sessions always report usage and require the signed origin.
+| Provider | Transport | PCM16 input | Turn boundary |
+| --- | --- | --- | --- |
+| `google` | Gemini Live WebSocket | 16 kHz mono | `commit()` ends the input stream |
+| `xai` | xAI Realtime WebSocket | 24 kHz mono | `commit()` commits audio and requests a response |
+| `openai` | OpenAI Realtime WebRTC | 24 kHz mono | Server VAD ends the audio turn after silence |
+
+`openai` requires browser WebRTC and Web Audio. Mint its ephemeral client
+secret with the same model configured as the cell plan. PCM output from its
+remote track arrives through `onEvent` as base64 `response.output_audio.delta`
+frames. Use `sendToolResult` for provider tool calls and `close` when finished.
+
+For browser use, call `speko.realtime.createPlan({ provider, model })` on your
+backend and pass the short-lived result, cell origin, and ephemeral provider
+token to `RealtimeSession.open(plan, apiOrigin, { providerToken, ...options })`.
+Keep the Speko and provider API keys on your backend. BYOK browser sessions
+send lifecycle events only if you set `reportLifecycle: true` and the cell
+operator allows the exact browser origin.
+
+Managed direct admission is available only for Gemini Live. Omit
+`providerToken` in `connect`, or set `credentialSource: 'managed'` in
+`createPlan` and open the plan without a provider token. Managed sessions send
+cumulative connected time and a final report capped at the plan's authorized
+duration. Managed browser sessions require the signed origin.
 
 ## Removed
 
