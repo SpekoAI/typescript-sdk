@@ -101,7 +101,6 @@ export class RealtimeSession {
   #socket?: WebSocket;
   #webrtc?: OpenAIWebRTC;
   #provider: RealtimeProvider;
-  #manualTurns: boolean;
   #sessionId: string;
   #attemptId: string;
   #expiresAt: string;
@@ -114,9 +113,8 @@ export class RealtimeSession {
   #reportTimer: ReturnType<typeof setInterval> | undefined;
   #sequence = 1;
 
-  private constructor(plan: RealtimePlan, endpoint: URL, reportLifecycle: boolean, manualTurns: boolean) {
+  private constructor(plan: RealtimePlan, endpoint: URL, reportLifecycle: boolean) {
     this.#provider = plan.route.provider;
-    this.#manualTurns = manualTurns;
     this.inputSampleRate = routes[this.#provider].rate;
     this.#sessionId = plan.session_id;
     this.#attemptId = plan.attempt_id;
@@ -134,7 +132,7 @@ export class RealtimeSession {
     const token = managed ? plan.route.credential?.value : options.providerToken;
     const {provider, model, endpoint} = plan.route;
     validateProviderToken(provider, token);
-    const session = new RealtimeSession(plan, telemetry, options.reportLifecycle === true, options.manualTurns === true);
+    const session = new RealtimeSession(plan, telemetry, options.reportLifecycle === true);
     const started = performance.now();
     if (provider === 'openai') {
       session.#webrtc = await OpenAIWebRTC.open(endpoint, token, model, JSON.stringify(sessionUpdate(plan, options)),
@@ -251,7 +249,7 @@ export class RealtimeSession {
   commit(): void {
     if (this.#provider !== 'google') {
       this.#send({type: 'input_audio_buffer.commit'});
-      if (this.#provider === 'openai' || this.#manualTurns) this.#send({type: 'response.create'});
+      this.#send({type: 'response.create'});
       return;
     }
     this.#send({realtimeInput: {audioStreamEnd: true}});

@@ -217,7 +217,7 @@ it('keeps the customer token out of Cell admission and supports xAI audio and to
   session.sendToolResult('tool', {ok: true});
   expect(socket?.sent.map(frame => (frame as {type: string}).type)).toEqual([
     'session.update', 'input_audio_buffer.append', 'input_audio_buffer.commit',
-    'conversation.item.create', 'response.create',
+    'response.create', 'conversation.item.create', 'response.create',
   ]);
   await session.close();
 });
