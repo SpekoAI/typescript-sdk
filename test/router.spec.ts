@@ -404,6 +404,17 @@ it('synthesizeStream yields before the response ends and cancels an early break'
   }));
 });
 
+it('serializes native file transcription options in the multipart request', async () => {
+  const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(router.transcription));
+  vi.stubGlobal('fetch', fetchMock);
+  const audio = new TextEncoder().encode('RIFFxxxxWAVE');
+  await speko().transcribe(audio, { options: { keywords: ['Speko'], word_timestamps: true, diarization: false } });
+  const form = fetchMock.mock.calls[0]?.[1]?.body as FormData;
+  expect(JSON.parse(await (form.get('request') as Blob).text())).toEqual({
+    options: { keywords: ['Speko'], word_timestamps: true, diarization: false },
+  });
+});
+
 it('sends original encoded bytes and Scribe file settings, and preserves confidence', async () => {
   const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ...router.transcription, confidence: 0 }));
   vi.stubGlobal('fetch', fetchMock);
