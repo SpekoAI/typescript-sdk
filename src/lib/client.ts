@@ -131,7 +131,7 @@ export class Speko {
   }
 
   /**
-   * Transcribe one PCM16 WAV clip on the router (`POST /v1/stt/transcriptions`).
+   * Transcribe one audio file on the router (`POST /v1/stt/transcriptions`).
    * The router picks the provider unless `routing` pins one.
    */
   transcribe(audio: Uint8Array, options: TranscribeOptions = {}): Promise<TranscribeResult> {

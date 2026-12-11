@@ -34,25 +34,24 @@ export class RouterCalls {
   constructor(private readonly http: HttpClient) {}
 
   /**
-   * `POST /v1/stt/transcriptions`: batch transcription of one PCM16 WAV
-   * clip, at most 7,200 seconds and 64 MiB. Other containers are refused
-   * here, before any upload.
+   * `POST /v1/stt/transcriptions`: batch transcription of one uploaded
+   * audio container. The relay identifies the format and applies the
+   * selected route's size and duration limits.
    */
   async transcribe(audio: Uint8Array, options: TranscribeOptions = {}): Promise<TranscribeResult> {
-    if (!isWav(audio)) {
-      throw new SpekoConfigError(
-        'Speko: transcribe takes a PCM16 WAV clip (RIFF/WAVE). Convert other formats before sending.',
-      );
+    if (audio.byteLength === 0) {
+      throw new SpekoConfigError('Speko: transcribe takes a nonempty audio file.');
     }
     const { idempotencyKey, signal, routing, language } = options;
     const request: Record<string, unknown> = {};
     if (routing !== undefined) request['routing'] = routingWire(routing);
     if (language) request['language'] = language;
-    const { keywords, word_timestamps, diarization } = options.options ?? {};
+    const { keywords, word_timestamps, diarization, provider_options } = options.options ?? {};
     const batchOptions = {
       ...(keywords?.length && { keywords }),
       ...(word_timestamps !== undefined && { word_timestamps }),
       ...(diarization !== undefined && { diarization }),
+      ...(provider_options !== undefined && { provider_options }),
     };
     if (Object.keys(batchOptions).length) request['options'] = batchOptions;
 
@@ -63,7 +62,7 @@ export class RouterCalls {
       new Blob([JSON.stringify(request)], { type: 'application/json' }),
       'request.json',
     );
-    form.append('audio', new Blob([audio as Uint8Array<ArrayBuffer>], { type: 'application/octet-stream' }), 'audio.wav');
+    form.append('audio', new Blob([audio as Uint8Array<ArrayBuffer>], { type: 'application/octet-stream' }), 'audio');
 
     const { body } = await this.http.postMultipart<TranscribeResult>(
       '/v1/stt/transcriptions',
@@ -320,12 +319,4 @@ function inputItemWire(item: InputItem): Record<string, unknown> {
 
 function idempotency(key: RouterCallOptions['idempotencyKey']): Record<string, string> {
   return { 'Idempotency-Key': key ?? globalThis.crypto.randomUUID() };
-}
-
-/** A RIFF/WAVE header: bytes 0-3 `RIFF`, 8-11 `WAVE`. */
-export function isWav(audio: Uint8Array): boolean {
-  if (audio.byteLength < 12) return false;
-  const tag = (offset: number) =>
-    String.fromCharCode(audio[offset]!, audio[offset + 1]!, audio[offset + 2]!, audio[offset + 3]!);
-  return tag(0) === 'RIFF' && tag(8) === 'WAVE';
 }

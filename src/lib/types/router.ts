@@ -75,6 +75,13 @@ export interface BatchTranscriptionOptions {
   keywords?: string[];
   word_timestamps?: boolean;
   diarization?: boolean;
+  /** Provider-specific settings for the Scribe v3 file route. */
+  provider_options?: {
+    elevenlabs?: {
+      numbers_format?: 'digits' | 'words';
+      secondary_language_codes?: readonly string[];
+    };
+  };
 }
 
 export interface TranscribeOptions extends RouterCallOptions {
@@ -126,6 +133,8 @@ export interface TranscriptSegment {
 
 export interface TranscribeResult {
   text: string;
+  /** Provider confidence when available. */
+  confidence?: number;
   segments?: TranscriptSegment[];
   words?: TranscriptWord[];
   translation?: string;
