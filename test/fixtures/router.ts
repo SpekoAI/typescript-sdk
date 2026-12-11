@@ -1,11 +1,11 @@
 // Wire fixtures for the router, built from the relayapi contract that the
 // router edge serves byte for byte: SpekoAI/gateway relayapi/openapi.json at
-// commit 0e0f0052dd40c8cdd6aa20e0314e2f3bbfa7bc32, copied unchanged to ./relayapi-openapi.json.
+// commit 1343d3d0d4e47f94f43e936efe150da036c9c555, copied unchanged to ./relayapi-openapi.json.
 // test/wire.spec.ts validates each fixture, and each body the SDK sends,
 // against that copy.
 import type { CompleteResult, TranscribeResult } from '../../src/index.js';
 
-export const RELAYAPI_SOURCE_COMMIT = '0e0f0052dd40c8cdd6aa20e0314e2f3bbfa7bc32';
+export const RELAYAPI_SOURCE_COMMIT = '1343d3d0d4e47f94f43e936efe150da036c9c555';
 
 const route = { provider: 'deepgram', model: 'nova-3', region: 'eu-west-1', attempt_id: 'att_1' };
 
