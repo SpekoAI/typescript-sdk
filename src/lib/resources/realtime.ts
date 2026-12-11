@@ -228,6 +228,7 @@ export class RealtimeSession {
       throw new TypeError(`Expected nonempty mono PCM16 at ${this.inputSampleRate} Hz.`);
     }
     if (this.#webrtc) {
+      this.#webrtc.resumeAudio();
       // Keep each message inside the peer's data-channel message size and
       // on the same ordered channel as commit() and response.create.
       for (let offset = 0; offset < pcm.length; offset += 8192) {

@@ -171,7 +171,7 @@ export class OpenAIWebRTC {
       });
       await Promise.all([accepted, exchangeSDP(peer, endpoint, token, expiresAt, abort.signal)]);
       connection.assertOpen();
-      void context.resume().catch(() => undefined);
+      connection.resumeAudio();
       return connection;
     } catch (error) {
       connection.close(false);
@@ -189,6 +189,11 @@ export class OpenAIWebRTC {
   send(payload: string): void {
     this.assertOpen();
     this.#channel!.send(payload);
+  }
+
+  resumeAudio(): void {
+    // A send from a user gesture can unlock Web Audio after a preconnect.
+    void this.#context?.resume().catch(() => undefined);
   }
 
   close(notify = true): void {

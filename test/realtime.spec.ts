@@ -255,13 +255,14 @@ it.each(['gpt-realtime', 'gpt-realtime-2025-08-28', 'expired plan'])(
   };
   channel.close = vi.fn();
   const addTransceiver = vi.fn();
+  const resume = vi.fn(async () => {});
   const close = vi.fn();
   const postSDP = vi.fn(async (_url: string, _init?: RequestInit) => new Response('answer', {status: 201}));
   const setRemoteDescription = vi.fn(async (_answer: object) => { channel.dispatchEvent(new Event('open')); });
   vi.stubGlobal('fetch', postSDP);
   vi.stubGlobal('MediaStream', class {});
   vi.stubGlobal('AudioContext', class {
-    resume = async () => {};
+    resume = resume;
     close = async () => {};
   });
   vi.stubGlobal('RTCPeerConnection', class extends EventTarget {
@@ -301,6 +302,7 @@ it.each(['gpt-realtime', 'gpt-realtime-2025-08-28', 'expired plan'])(
   session.sendAudio(new Uint8Array([1, 2]));
   session.commit();
   session.sendAudio(new Uint8Array([3, 4]));
+  expect(resume).toHaveBeenCalledTimes(4);
   session.sendToolResult('lookup', {ok: true});
   expect(sent).toEqual([
     expect.objectContaining({type: 'session.update'}),
