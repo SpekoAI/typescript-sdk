@@ -48,13 +48,15 @@ function validate(value: unknown, schemaIn: Schema, path = '$'): string[] {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return [`${path}: not an object`];
       const record = value as Record<string, unknown>;
       const properties = (schema['properties'] ?? {}) as Record<string, Schema>;
+      const extra = schema['additionalProperties'];
+      const additionalSchema = extra && typeof extra === 'object' ? extra as Schema : undefined;
       for (const key of (schema['required'] ?? []) as string[]) {
         if (!(key in record)) errors.push(`${path}.${key}: required`);
       }
       for (const [key, child] of Object.entries(record)) {
-        const childSchema = properties[key];
+        const childSchema = properties[key] ?? additionalSchema;
         if (!childSchema) {
-          if (schema['additionalProperties'] === false) errors.push(`${path}.${key}: not allowed`);
+          if (extra === false) errors.push(`${path}.${key}: not allowed`);
           continue;
         }
         errors.push(...validate(child, childSchema, `${path}.${key}`));
@@ -146,11 +148,30 @@ describe('router requests follow the relayapi spec', () => {
     const form = init?.body as FormData;
     expect([...form.keys()]).toEqual(['request', 'audio']);
     const request = JSON.parse(await (form.get('request') as Blob).text());
-    // The router refuses any transcription option on this route, so none is sent.
     expect(request).toEqual({ language: 'en' });
     expect(validate(request, named('TranscriptionRequest'))).toEqual([]);
     expect(headersOf(init).get('idempotency-key')).toBeTruthy();
     expect(headersOf(init).get('content-type')).toBeNull();
+  });
+
+  it('validates the Scribe file request and provider confidence against the pinned relay contract', async () => {
+    const response = {
+      ...router.transcription,
+      confidence: 0,
+      route: { ...router.transcription.route, provider: 'elevenlabs', model: 'scribe_v3_live' },
+    };
+    const fetchMock = capture(Response.json(response));
+    const result = await speko().transcribe(router.emptyWav(), {
+      routing: { mode: 'explicit', provider: 'elevenlabs', model: 'scribe_v3_live' },
+      options: { provider_options: { elevenlabs: { numbers_format: 'digits', secondary_language_codes: ['es', 'fr'] } } },
+    });
+    const form = fetchMock.mock.calls[0]?.[1]?.body as FormData;
+    const request = JSON.parse(await (form.get('request') as Blob).text());
+    expect(validate(request, named('TranscriptionRequest'))).toEqual([]);
+    expect(validate(result, named('TranscriptionResponse'))).toEqual([]);
+    expect(result.confidence).toBe(0);
+    request.options.provider_options.elevenlabs.secondary_language_codes = [42];
+    expect(validate(request, named('TranscriptionRequest'))).not.toEqual([]);
   });
 });
 

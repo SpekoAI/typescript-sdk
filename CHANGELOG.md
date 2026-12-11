@@ -7,7 +7,7 @@ The SDK for the new Speko platform. Published under the `next` dist-tag. See [MI
 - Two hosts, no defaults: `baseUrl` (or `SPEKO_API_URL`) for the platform, `routerUrl` (or `SPEKO_ROUTER_URL`) for `transcribe`, `synthesize`, `complete` and `completeStream`. A call without its host throws `SpekoConfigError`.
 - The API key must start with `sk_speko_`.
 - A host must be an absolute http(s) URL with its authority written out: backslashes, whitespace and control characters are refused, because the URL parser would drop them or read them as slashes and could send the key to another host.
-- `transcribe`, `synthesize`, `complete` and `completeStream` use the router's request and result shapes. `transcribe` takes PCM16 WAV only.
+- `transcribe`, `synthesize`, `complete` and `completeStream` use the router's request and result shapes. `transcribe` accepts original audio containers on relays with native decoding, and PCM16 WAV on earlier relays. Native file results carry provider confidence when available.
 - Removed: `realtime.connect`.
 - `phoneNumbers.create` returns an order; `getOrder`, `listOrders` and `importNumber` are new, `importSipTrunk` is removed.
 - Call, transfer, callback, report, number, KYB, usage and WhatsApp types follow the new platform.

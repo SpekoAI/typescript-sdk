@@ -112,10 +112,10 @@ describe('synthesize', () => {
 });
 
 describe('transcribe', () => {
-  it('refuses audio that is not a WAV before any request', async () => {
+  it('refuses an empty upload before any request', async () => {
     const fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal('fetch', fetchMock);
-    await expect(speko().transcribe(new Uint8Array([0xff, 0xfb, 0x90, 0x00]))).rejects.toBeInstanceOf(
+    await expect(speko().transcribe(new Uint8Array())).rejects.toBeInstanceOf(
       SpekoConfigError,
     );
     expect(fetchMock).not.toHaveBeenCalled();
@@ -413,6 +413,24 @@ it('serializes native file transcription options in the multipart request', asyn
   expect(JSON.parse(await (form.get('request') as Blob).text())).toEqual({
     options: { keywords: ['Speko'], word_timestamps: true, diarization: false },
   });
+});
+
+it('sends original encoded bytes and Scribe file settings, and preserves confidence', async () => {
+  const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ...router.transcription, confidence: 0 }));
+  vi.stubGlobal('fetch', fetchMock);
+  const audio = new Uint8Array([0xff, 0xfb, 0x90, 0x00]);
+  const provider_options = { elevenlabs: { numbers_format: 'digits' as const, secondary_language_codes: ['es', 'fr'] } };
+  const result = await speko().transcribe(audio, {
+    routing: { mode: 'explicit', provider: 'elevenlabs', model: 'scribe_v3_live' },
+    options: { keywords: ['Speko'], diarization: false, provider_options },
+  });
+  const form = fetchMock.mock.calls[0]?.[1]?.body as FormData;
+  expect(JSON.parse(await (form.get('request') as Blob).text())).toEqual({
+    routing: { mode: 'explicit', provider: 'elevenlabs', model: 'scribe_v3_live' },
+    options: { keywords: ['Speko'], diarization: false, provider_options },
+  });
+  expect(new Uint8Array(await (form.get('audio') as Blob).arrayBuffer())).toEqual(audio);
+  expect(result.confidence).toBe(0);
 });
 
 it('streams file transcription events without turning the audio into JSON', async () => {

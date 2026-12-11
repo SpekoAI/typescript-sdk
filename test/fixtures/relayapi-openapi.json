@@ -1291,7 +1291,46 @@
           },
           "provider_options": {
             "type": "object",
-            "description": "The vendor's OWN settings, namespaced by provider name, e.g. {\"deepgram\": {\"numerals\": true}}. Values are scalars only (boolean, number, or string of at most 256 characters). At most 8 providers, each with at most 16 settings. Settings addressed to a provider the request does not reach are ignored by design, so they never narrow routing. The Router forwards only the keys the routed provider allow-lists and refuses the rest by name; keys it owns itself (model, language, encoding, sample_rate, credentials, and the canonical asks' own vendor spellings) are always refused.",
+            "description": "The vendor's OWN settings, namespaced by provider name, e.g. {\"deepgram\": {\"numerals\": true}}. Values are scalars (boolean, number, or string of at most 256 characters) except for the Scribe v3 secondary_language_codes list, which takes up to 100 language tags. At most 8 providers, each with at most 16 settings. Settings addressed to a provider the request does not reach are ignored by design, so they never narrow routing. The Router forwards only the keys the routed provider allow-lists and refuses the rest by name; keys it owns itself (model, language, encoding, sample_rate, credentials, and the canonical asks' own vendor spellings) are always refused.",
+            "properties": {
+              "elevenlabs": {
+                "type": "object",
+                "properties": {
+                  "secondary_language_codes": {
+                    "oneOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
             "additionalProperties": {
               "type": "object",
               "additionalProperties": {
@@ -1318,6 +1357,12 @@
         "properties": {
           "text": {
             "type": "string"
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Provider confidence when available."
           },
           "start_ms": {
             "type": "integer",
@@ -1380,6 +1425,12 @@
         "properties": {
           "text": {
             "type": "string"
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Provider confidence when available."
           },
           "segments": {
             "type": "array",
@@ -1447,7 +1498,7 @@
         "properties": {
           "provider_options": {
             "type": "object",
-            "description": "The vendor's OWN settings, namespaced by provider name. Values are scalars only (boolean, number, or string of at most 256 characters); at most 8 providers, each with at most 16 settings. Settings addressed to a provider the request does not reach are ignored by design. Settings addressed to the routed provider fail closed: a key or value its route cannot honor is refused with capability_unsupported naming it (in auto mode that candidate is skipped instead), and a provider name that accepts no settings at all is refused as invalid_request. Accepted today: cartesia.normalization (\"auto\", \"off\", or a language or locale such as \"en-IN\", which reads numbers, dates and currency by that language's conventions while the speech stays in the session language; sonic-3.6 only); cartesia.max_buffer_delay_ms (an integer from 0 to 5000, the longest Cartesia holds text before it starts speaking while more text may still follow; 0 starts at once, and committing the utterance ends the wait; accepted on the stream and one-shot routes alike); cartesia.speed (0.6 to 1.5, sent as generation_config.speed; instant voice clones honor it, professional clones ignore it); both on sonic-3, sonic-3.5 and sonic-3.6; elevenlabs.stability, elevenlabs.similarity_boost and elevenlabs.style (0 to 1), elevenlabs.speed (0.7 to 1.2) and elevenlabs.use_speaker_boost (boolean). ElevenLabs v3 and v4 models stream on the text-to-dialogue socket, which accepts stability only.",
+            "description": "The vendor's OWN settings, namespaced by provider name. Values are scalars only (boolean, number, or string of at most 256 characters, but instructions below); at most 8 providers, each with at most 16 settings. Settings addressed to a provider the request does not reach are ignored by design. Settings addressed to the routed provider fail closed: a key or value its route cannot honor is refused with capability_unsupported naming it (in auto mode that candidate is skipped instead), and a provider name that accepts no settings at all is refused as invalid_request. Accepted today: cartesia.normalization (\"auto\", \"off\", or a language or locale such as \"en-IN\", which reads numbers, dates and currency by that language's conventions while the speech stays in the session language; sonic-3.6 only); cartesia.max_buffer_delay_ms (an integer from 0 to 5000, the longest Cartesia holds text before it starts speaking while more text may still follow; 0 starts at once, and committing the utterance ends the wait; accepted on the stream and one-shot routes alike); cartesia.speed (0.6 to 1.5, sent as generation_config.speed; instant voice clones honor it, professional clones ignore it); both on sonic-3, sonic-3.5 and sonic-3.6; elevenlabs.stability, elevenlabs.similarity_boost and elevenlabs.style (0 to 1), elevenlabs.speed (0.7 to 1.2) and elevenlabs.use_speaker_boost (boolean). ElevenLabs v3 and v4 models stream on the text-to-dialogue socket, which accepts stability only. openai.instructions (every model but tts-1 and tts-1-hd) and gemini.instructions direct how the voice speaks; unlike every other setting the value is free text of at most 4096 characters, with line breaks and tabs allowed. The hosted relay does not admit instructions yet: a request carrying them is refused until admission supports them.",
             "additionalProperties": {
               "type": "object",
               "additionalProperties": {

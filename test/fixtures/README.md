@@ -3,7 +3,7 @@
 Copied from the services' own contracts, not written from memory.
 
 - `router.ts` and `relayapi-openapi.json`: SpekoAI/gateway `relayapi/openapi.json` at
-  `0e0f0052dd40c8cdd6aa20e0314e2f3bbfa7bc32`, the contract the router edge serves. The JSON
+  `1343d3d0d4e47f94f43e936efe150da036c9c555`, the contract the router edge serves. The JSON
   file is an unchanged copy. `../wire.spec.ts` validates each router fixture, and each body
   the SDK sends, against it.
 - `cell.ts`: SpekoAI/platform-next `apps/server/src` Effect Schemas at

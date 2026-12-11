@@ -33,7 +33,7 @@ const speko = new Speko({
   routerUrl: process.env.SPEKO_ROUTER_URL,
 });
 
-// Transcribe a PCM16 WAV clip
+// Transcribe an audio file
 const { text, route } = await speko.transcribe(await readFile('./call.wav'), { language: 'es-MX' });
 
 // Synthesize raw audio in the format you ask for
