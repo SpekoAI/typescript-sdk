@@ -48,6 +48,8 @@ export interface RealtimeOptions {
   readonly providerToken?: string;
   /** Send BYOK lifecycle events. Managed sessions always report usage. Browser apps need a signed CORS origin. */
   readonly reportLifecycle?: boolean;
+  /** xAI uses server VAD by default. Enable this to control turns with commit(). */
+  readonly manualTurns?: boolean;
   readonly instructions?: string;
   readonly tools?: readonly { readonly name: string; readonly description?: string; readonly parameters: object }[];
   readonly onEvent?: (frame: RealtimeFrame) => void;
@@ -133,8 +135,11 @@ export class RealtimeSession {
     const session = new RealtimeSession(plan, telemetry, options.reportLifecycle === true);
     const started = performance.now();
     if (provider === 'openai') {
-      session.#webrtc = await OpenAIWebRTC.open(endpoint, token, JSON.stringify(sessionUpdate(plan, options)),
-        frame => options.onEvent?.(frame), () => { void session.#finish(); });
+      session.#webrtc = await OpenAIWebRTC.open(endpoint, token, model, JSON.stringify(sessionUpdate(plan, options)),
+        frame => options.onEvent?.(frame), () => {
+          void session.#finish();
+          options.onEvent?.({type: 'close', reason: 'webrtc_disconnected'});
+        });
       session.#reportOpened(started);
       return session;
     }
@@ -166,10 +171,13 @@ export class RealtimeSession {
       }, 10_000);
       socket.addEventListener('error', () => {
         if (!session.#ready) { fail(); socket.close(); }
+        else if (provider === 'xai') options.onEvent?.({type: 'error', code: 'WS_ERROR'});
       });
-      socket.addEventListener('close', () => {
+      socket.addEventListener('close', event => {
         if (!session.#ready) fail();
+        const notify = provider === 'xai' && session.#ready && !session.#finished;
         if (session.#ready || (managed && session.#connectedAt !== undefined)) void session.#finish();
+        if (notify) options.onEvent?.({type: 'close', code: event.code, reason: event.reason});
       });
       socket.addEventListener('open', () => {
         session.#connectedAt = performance.now();
@@ -229,9 +237,12 @@ export class RealtimeSession {
       : {realtimeInput: {audio: {mimeType: 'audio/pcm;rate=16000', data: btoa(binary)}}});
   }
 
-  /** OpenAI's WebRTC track goes silent between chunks; server VAD ends the turn. */
+  /** Signal the end of an input turn. With xAI VAD, speech can also end a turn. */
   commit(): void {
-    if (this.#provider === 'openai') { this.#webrtc!.assertOpen(); return; }
+    if (this.#webrtc) {
+      this.#webrtc.commitAudio();
+      return;
+    }
     if (this.#provider === 'xai') {
       this.#send({type: 'input_audio_buffer.commit'});
       this.#send({type: 'response.create'});
@@ -259,7 +270,7 @@ export class RealtimeSession {
   async close(): Promise<void> {
     const finished = this.#finish();
     try {
-      this.#webrtc?.close();
+      this.#webrtc?.close(false);
       this.#socket?.close(1000, 'client_closed');
     } finally { await finished; }
   }
@@ -333,8 +344,9 @@ export class Realtime {
     const credentialSource = params.providerToken === undefined ? 'managed' : 'byok';
     if (credentialSource === 'byok') validateProviderToken(provider, params.providerToken);
     const plan = await this.createPlan({...params, credentialSource});
+    const requestedModel = modelName(provider, params.model);
     if (plan.execution.credential_source !== credentialSource || plan.route.provider !== provider ||
-        modelName(provider, plan.route.model) !== modelName(provider, params.model)) {
+        (requestedModel !== 'auto' && modelName(provider, plan.route.model) !== requestedModel)) {
       throw new TypeError('Unexpected realtime plan route or credential source.');
     }
     return RealtimeSession.open(plan, this.apiOrigin!, {reportLifecycle: true, ...params});
@@ -372,7 +384,7 @@ export class Realtime {
 
 function validateProviderToken(provider: RealtimeProvider, token: string | undefined): asserts token is string {
   const pattern = provider === 'google' ? /^auth_tokens\/[^\s/?#]+$/ :
-    provider === 'openai' ? /^ek_[a-zA-Z0-9_-]+$/ : /^[a-zA-Z0-9._~-]+$/;
+    provider === 'openai' ? /^ek_[a-zA-Z0-9_-]+$/ : /^(?!sk[_-]|ek_|Bearer\.)[a-zA-Z0-9._~-]+$/;
   if (typeof token !== 'string' || !pattern.test(token)) {
     throw new TypeError(provider === 'google' ? 'Expected a Gemini Live ephemeral token.' : 'Expected a provider ephemeral token.');
   }
@@ -383,11 +395,11 @@ function sessionUpdate(plan: RealtimePlan, options: RealtimeOptions): RealtimeFr
   const format = {type: 'audio/pcm', rate: 24000};
   const tools = options.tools?.map(tool => ({...tool, type: 'function'}));
   const audio = provider === 'xai'
-    ? {input: {format}, output: {format}}
-    : {input: {format, transcription: {model: 'gpt-4o-mini-transcribe'}, turn_detection: {type: 'server_vad'}},
+    ? {input: {format, transcription: {model: 'grok-transcribe'}}, output: {format}}
+    : {input: {format, transcription: {model: 'gpt-4o-mini-transcribe'}, turn_detection: null},
         output: {format, ...(voice ? {voice} : {})}};
   return {type: 'session.update', session: {
-    ...(provider === 'xai' ? {turn_detection: null, ...(voice ? {voice} : {})} :
+    ...(provider === 'xai' ? {turn_detection: options.manualTurns ? null : {type: 'server_vad'}, ...(voice ? {voice} : {})} :
       {type: 'realtime', output_modalities: ['audio']}),
     audio,
     ...(options.instructions === undefined ? {} : {instructions: options.instructions}),

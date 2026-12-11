@@ -110,6 +110,7 @@ export class OpenAIWebRTC {
   #output?: BrowserAudioSource;
   #processor?: BrowserAudioProcessor;
   #scheduledAt = 0;
+  #lastInput?: BrowserAudioBufferSource;
   #closed = false;
 
   private constructor(private readonly peer: BrowserPeerConnection, private readonly onClose: () => void) {}
@@ -123,7 +124,7 @@ export class OpenAIWebRTC {
   }
 
   static async open(
-    endpoint: string, token: string, setup: string,
+    endpoint: string, token: string, model: string, setup: string,
     onEvent: (frame: RealtimeFrame) => void, onClose: () => void,
   ): Promise<OpenAIWebRTC> {
     const {RTCPeerConnection, AudioContext, MediaStream} = this.requireSupport();
@@ -143,6 +144,7 @@ export class OpenAIWebRTC {
       const channel = peer.createDataChannel('oai-events');
       connection.#channel = channel;
       let ready = false;
+      let activeModel: unknown;
       const accepted = new Promise<void>((resolve, reject) => {
         const fail = (error: Error) => {
           if (ready) { connection.close(); return; }
@@ -163,7 +165,23 @@ export class OpenAIWebRTC {
           } catch { return; }
           if (!ready) {
             if (frame.type === 'error') fail(new Error('OpenAI Realtime did not accept the session setup.'));
-            if (frame.type === 'session.updated') { ready = true; clearTimeout(timer); resolve(); }
+            if (frame.type === 'session.created' || frame.type === 'session.updated') {
+              const reported = (frame.session as {model?: unknown} | undefined)?.model;
+              activeModel = reported ?? activeModel;
+              if (activeModel !== undefined && !matchesModel(model, activeModel)) {
+                fail(new Error('OpenAI Realtime session model differs from the Cell plan.'));
+                return;
+              }
+            }
+            if (frame.type === 'session.updated') {
+              if (!matchesModel(model, activeModel)) {
+                fail(new Error('OpenAI Realtime did not confirm the session model.'));
+                return;
+              }
+              ready = true;
+              clearTimeout(timer);
+              resolve();
+            }
             return;
           }
           onEvent(frame);
@@ -221,11 +239,28 @@ export class OpenAIWebRTC {
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(this.#input!);
-    source.addEventListener('ended', () => source.disconnect(), {once: true});
+    this.#lastInput = source;
+    source.addEventListener('ended', () => {
+      if (this.#lastInput === source) this.#lastInput = undefined;
+      source.disconnect();
+    }, {once: true});
     const startAt = Math.max(context.currentTime + 0.005, this.#scheduledAt);
     source.start(startAt);
     this.#scheduledAt = startAt + buffer.duration;
     void context.resume().catch(() => undefined);
+  }
+
+  commitAudio(): void {
+    this.assertOpen();
+    const commit = () => {
+      if (this.#closed || this.#channel?.readyState !== 'open') return;
+      this.send('{"type":"input_audio_buffer.commit"}');
+      this.send('{"type":"response.create"}');
+    };
+    // RTP and the data channel are separate. Let the queued Web Audio input
+    // finish before submitting the control messages for that turn.
+    if (this.#lastInput) this.#lastInput.addEventListener('ended', commit, {once: true});
+    else commit();
   }
 
   close(notify = true): void {
@@ -268,4 +303,10 @@ function toPCM16(samples: Float32Array, inputRate: number): string {
     view.setInt16(i * 2, value * (value < 0 ? 32768 : 32767), true);
   }
   return btoa(String.fromCharCode(...bytes));
+}
+
+function matchesModel(expected: string, actual: unknown): boolean {
+  if (actual === expected) return true;
+  return typeof actual === 'string' && actual.startsWith(expected + '-') &&
+    /^\d{4}-\d{2}-\d{2}$/.test(actual.slice(expected.length + 1));
 }

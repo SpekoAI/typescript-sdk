@@ -209,6 +209,9 @@ it('keeps the customer token out of Cell admission and supports xAI audio and to
     media: {sample_rate_hz: 24000}, execution: {credential_source: 'byok'},
   });
   expect(session.inputSampleRate).toBe(24000);
+  expect(socket?.sent[0]).toMatchObject({session: {
+    turn_detection: {type: 'server_vad'}, audio: {input: {transcription: {model: 'grok-transcribe'}}},
+  }});
   session.sendAudio(new Uint8Array([1, 2]));
   session.commit();
   session.sendToolResult('tool', {ok: true});
@@ -227,6 +230,9 @@ it('refuses a managed xAI plan and a substituted provider endpoint before dialin
   await expect(RealtimeSession.open({
     ...plan(), route: {...xaiRoute, endpoint: 'wss://outside.test/v1/realtime'},
   }, 'https://cell.test', {providerToken: 'customer-token'})).rejects.toThrow('usable');
+  await expect(RealtimeSession.open({...plan(), route: xaiRoute}, 'https://cell.test', {
+    providerToken: 'sk_speko_test',
+  })).rejects.toThrow('ephemeral');
   expect(Socket.instances).toHaveLength(0);
 });
 
@@ -240,18 +246,23 @@ it('opens a BYOK OpenAI data channel and sends the customer token only to SDP si
     const frame = JSON.parse(payload);
     sent.push(frame);
     if (frame.type === 'session.update') {
-      channel.dispatchEvent(new MessageEvent('message', {data: '{"type":"session.updated"}'}));
+      channel.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({type: 'session.updated', session: {model: 'gpt-realtime-2025-08-28'}})}));
     }
   };
   channel.close = vi.fn();
   const track = {kind: 'audio', stop: vi.fn()};
   const stream = {getAudioTracks: () => [track]};
+  const source = Object.assign(new EventTarget(), {connect: vi.fn(), start: vi.fn(), disconnect: vi.fn()});
+  const audio = new Float32Array(1);
   const close = vi.fn();
   const postSDP = vi.fn(async (_url: string, _init?: RequestInit) => new Response('answer', {status: 201}));
   const setRemoteDescription = vi.fn(async (_answer: object) => { channel.dispatchEvent(new Event('open')); });
   vi.stubGlobal('fetch', postSDP);
   vi.stubGlobal('MediaStream', class {});
   vi.stubGlobal('AudioContext', class {
+    currentTime = 1;
+    createBuffer() { return {getChannelData: () => audio, duration: 1 / 24000}; }
+    createBufferSource() { return source; }
     createMediaStreamDestination() { return {stream}; }
     resume = async () => {};
     close = async () => {};
@@ -270,9 +281,15 @@ it('opens a BYOK OpenAI data channel and sends the customer token only to SDP si
     endpoint: 'https://api.openai.com/v1/realtime/calls', model: 'gpt-realtime',
   }}, 'https://cell.test', {providerToken: 'ek_customer'});
   expect(session.inputSampleRate).toBe(24000);
+  session.sendAudio(new Uint8Array([0, 64]));
+  session.commit();
+  expect(audio[0]).toBe(0.5);
+  expect(sent).toHaveLength(1);
+  source.dispatchEvent(new Event('ended'));
   session.sendToolResult('lookup', {ok: true});
   expect(sent).toEqual([
     expect.objectContaining({type: 'session.update'}),
+    {type: 'input_audio_buffer.commit'}, {type: 'response.create'},
     {type: 'conversation.item.create', item: {type: 'function_call_output', call_id: 'lookup', output: '{"ok":true}'}},
     {type: 'response.create'},
   ]);
@@ -284,4 +301,13 @@ it('opens a BYOK OpenAI data channel and sends the customer token only to SDP si
   await session.close();
   expect(track.stop).toHaveBeenCalledOnce();
   expect(close).toHaveBeenCalledOnce();
+});
+
+it('accepts a concrete Gemini model chosen by the Cell for auto', async () => {
+  vi.stubGlobal('WebSocket', Socket);
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/session-plans')
+    ? Response.json(plan()) : new Response(null, {status: 204})));
+  const sdk = new Speko({apiKey: 'sk_speko_test', baseUrl: 'https://cell.test'});
+  const session = await sdk.realtime.connect({model: 'models/auto', providerToken: 'auth_tokens/customer'});
+  await session.close();
 });

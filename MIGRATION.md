@@ -43,13 +43,14 @@ sends it only to the selected provider. The default provider is `google`.
 | Provider | Transport | PCM16 input | Turn boundary |
 | --- | --- | --- | --- |
 | `google` | Gemini Live WebSocket | 16 kHz mono | `commit()` ends the input stream |
-| `xai` | xAI Realtime WebSocket | 24 kHz mono | `commit()` commits audio and requests a response |
-| `openai` | OpenAI Realtime WebRTC | 24 kHz mono | Server VAD ends the audio turn after silence |
+| `xai` | xAI Realtime WebSocket | 24 kHz mono | Server VAD by default. Set `manualTurns: true` to control turns with `commit()` |
+| `openai` | OpenAI Realtime WebRTC | 24 kHz mono | `commit()` submits the turn after queued input audio |
 
 `openai` requires browser WebRTC and Web Audio. Mint its ephemeral client
 secret with the same model configured as the cell plan. PCM output from its
 remote track arrives through `onEvent` as base64 `response.output_audio.delta`
-frames. Use `sendToolResult` for provider tool calls and `close` when finished.
+frames. `onEvent` also receives `close` when either transport disconnects.
+Use `sendToolResult` for provider tool calls and `close` when finished.
 
 For browser use, call `speko.realtime.createPlan({ provider, model })` on your
 backend and pass the short-lived result, cell origin, and ephemeral provider
