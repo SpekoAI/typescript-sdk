@@ -231,7 +231,7 @@ it('refuses a managed xAI plan and a substituted provider endpoint before dialin
   await expect(RealtimeSession.open({
     ...plan(), route: {...xaiRoute, endpoint: 'wss://outside.test/v1/realtime'},
   }, 'https://cell.test', {providerToken: 'customer-token'})).rejects.toThrow('usable');
-  for (const providerToken of ['sk_speko_test', 'gwt1.cell-event-token', 'eyJheader.payload.signature', 'AIza' + 'x'.repeat(35)]) {
+  for (const providerToken of ['sk_speko_test', 'gwt1.cell-event-token', 'eyJheader.payload.signature', 'eyJheader..iv.ciphertext.tag', 'AIza' + 'x'.repeat(35)]) {
     await expect(RealtimeSession.open({...plan(), route: xaiRoute}, 'https://cell.test', {
       providerToken,
     })).rejects.toThrow('ephemeral');

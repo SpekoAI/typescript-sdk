@@ -389,7 +389,7 @@ export class Realtime {
 
 function validateProviderToken(provider: RealtimeProvider, token: string | undefined): asserts token is string {
   const pattern = provider === 'google' ? /^auth_tokens\/[^\s/?#]+$/ :
-    provider === 'openai' ? /^ek_[a-zA-Z0-9_-]+$/ : /^(?!sk[_-]|ek_|gwt1\.|Bearer\.|AIza[A-Za-z0-9_-]{35}$|eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$)[a-zA-Z0-9._~-]+$/;
+    provider === 'openai' ? /^ek_[a-zA-Z0-9_-]+$/ : /^(?!sk[_-]|ek_|gwt1\.|Bearer\.|AIza[A-Za-z0-9_-]{35}$|eyJ[A-Za-z0-9_-]*\.)[a-zA-Z0-9._~-]+$/;
   if (typeof token !== 'string' || !pattern.test(token)) {
     throw new TypeError(provider === 'google' ? 'Expected a Gemini Live ephemeral token.' : 'Expected a provider ephemeral token.');
   }
