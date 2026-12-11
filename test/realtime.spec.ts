@@ -236,7 +236,8 @@ it('refuses a managed xAI plan and a substituted provider endpoint before dialin
   expect(Socket.instances).toHaveLength(0);
 });
 
-it('opens a BYOK OpenAI data channel and sends the customer token only to SDP signaling', async () => {
+it.each(['gpt-realtime-2025-08-28', 'other-model'])(
+  'checks OpenAI signaling and the provider session model %s', async reportedModel => {
   const sent: unknown[] = [];
   const channel = new EventTarget() as EventTarget & {
     readyState: string; send: (payload: string) => void; close: () => void;
@@ -246,7 +247,7 @@ it('opens a BYOK OpenAI data channel and sends the customer token only to SDP si
     const frame = JSON.parse(payload);
     sent.push(frame);
     if (frame.type === 'session.update') {
-      channel.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({type: 'session.updated', session: {model: 'gpt-realtime-2025-08-28'}})}));
+      channel.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({type: 'session.updated', session: {model: reportedModel}})}));
     }
   };
   channel.close = vi.fn();
@@ -276,10 +277,17 @@ it('opens a BYOK OpenAI data channel and sends the customer token only to SDP si
     async setLocalDescription(offer: {sdp: string}) { this.localDescription = offer; }
     setRemoteDescription = setRemoteDescription;
   });
-  const session = await RealtimeSession.open({...plan(), route: {
+  const opening = RealtimeSession.open({...plan(), route: {
     provider: 'openai', adapter: 'openai.realtime.v1', transport: 'webrtc',
     endpoint: 'https://api.openai.com/v1/realtime/calls', model: 'gpt-realtime',
   }}, 'https://cell.test', {providerToken: 'ek_customer'});
+  if (reportedModel === 'other-model') {
+    await expect(opening).rejects.toThrow('differs from the Cell plan');
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    return;
+  }
+  const session = await opening;
   expect(session.inputSampleRate).toBe(24000);
   session.sendAudio(new Uint8Array([0, 64]));
   session.commit();
