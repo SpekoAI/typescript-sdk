@@ -10,28 +10,6 @@ const setupTimeout = 10_000;
  */
 interface BrowserMediaStreamTrack {
   readonly kind?: string;
-  stop(): void;
-}
-
-interface BrowserMediaStream {
-  getAudioTracks(): BrowserMediaStreamTrack[];
-}
-
-interface BrowserAudioBuffer {
-  readonly duration: number;
-  getChannelData(channel: number): Float32Array;
-}
-
-interface BrowserAudioBufferSource {
-  buffer: BrowserAudioBuffer | null;
-  connect(destination: unknown): void;
-  disconnect(): void;
-  start(when?: number): void;
-  addEventListener(
-    type: 'ended',
-    listener: () => void,
-    options?: { readonly once?: boolean },
-  ): void;
 }
 
 interface BrowserAudioSource {
@@ -47,17 +25,9 @@ interface BrowserAudioProcessor {
   disconnect(): void;
 }
 
-interface BrowserAudioDestination {
-  readonly stream: BrowserMediaStream;
-}
-
 interface BrowserAudioContext {
-  readonly currentTime: number;
   readonly destination: unknown;
   readonly sampleRate: number;
-  createBuffer(channels: number, length: number, sampleRate: number): BrowserAudioBuffer;
-  createBufferSource(): BrowserAudioBufferSource;
-  createMediaStreamDestination(): BrowserAudioDestination;
   createMediaStreamSource(stream: unknown): BrowserAudioSource;
   createScriptProcessor(
     bufferSize: number,
@@ -82,7 +52,7 @@ interface BrowserPeerConnection {
     type: string,
     listener: (event: { readonly track?: BrowserMediaStreamTrack }) => void,
   ): void;
-  addTrack(track: BrowserMediaStreamTrack, stream: BrowserMediaStream): void;
+  addTransceiver(kind: "audio", options: {direction: "recvonly"}): void;
   close(): void;
   createDataChannel(label: string): BrowserDataChannel;
   createOffer(): Promise<unknown>;
@@ -106,11 +76,8 @@ function browserRealtimeGlobals(): BrowserRealtimeGlobals {
 export class OpenAIWebRTC {
   #channel?: BrowserDataChannel;
   #context?: BrowserAudioContext;
-  #input?: BrowserAudioDestination;
   #output?: BrowserAudioSource;
   #processor?: BrowserAudioProcessor;
-  #scheduledAt = 0;
-  #lastInput?: BrowserAudioBufferSource;
   #closed = false;
 
   private constructor(private readonly peer: BrowserPeerConnection, private readonly onClose: () => void) {}
@@ -135,11 +102,7 @@ export class OpenAIWebRTC {
     try {
       const context = new AudioContext({sampleRate});
       connection.#context = context;
-      const input = context.createMediaStreamDestination();
-      connection.#input = input;
-      const track = input.stream.getAudioTracks()[0];
-      if (!track) throw new Error('Unable to create the OpenAI Realtime audio track.');
-      peer.addTrack(track, input.stream);
+      peer.addTransceiver('audio', {direction: 'recvonly'});
 
       const channel = peer.createDataChannel('oai-events');
       connection.#channel = channel;
@@ -168,13 +131,13 @@ export class OpenAIWebRTC {
             if (frame.type === 'session.created' || frame.type === 'session.updated') {
               const reported = (frame.session as {model?: unknown} | undefined)?.model;
               activeModel = reported ?? activeModel;
-              if (activeModel !== undefined && !matchesModel(model, activeModel)) {
+              if (activeModel !== undefined && activeModel !== model) {
                 fail(new Error('OpenAI Realtime session model differs from the Cell plan.'));
                 return;
               }
             }
             if (frame.type === 'session.updated') {
-              if (!matchesModel(model, activeModel)) {
+              if (activeModel !== model) {
                 fail(new Error('OpenAI Realtime did not confirm the session model.'));
                 return;
               }
@@ -228,47 +191,11 @@ export class OpenAIWebRTC {
     this.#channel!.send(payload);
   }
 
-  sendAudio(pcm: Uint8Array): void {
-    this.assertOpen();
-    const context = this.#context!;
-    const count = pcm.byteLength / 2;
-    const buffer = context.createBuffer(1, count, sampleRate);
-    const samples = buffer.getChannelData(0);
-    const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-    for (let i = 0; i < count; i++) samples[i] = view.getInt16(i * 2, true) / 32768;
-    const source = context.createBufferSource();
-    source.buffer = buffer;
-    source.connect(this.#input!);
-    this.#lastInput = source;
-    source.addEventListener('ended', () => {
-      if (this.#lastInput === source) this.#lastInput = undefined;
-      source.disconnect();
-    }, {once: true});
-    const startAt = Math.max(context.currentTime + 0.005, this.#scheduledAt);
-    source.start(startAt);
-    this.#scheduledAt = startAt + buffer.duration;
-    void context.resume().catch(() => undefined);
-  }
-
-  commitAudio(): void {
-    this.assertOpen();
-    const commit = () => {
-      if (this.#closed || this.#channel?.readyState !== 'open') return;
-      this.send('{"type":"input_audio_buffer.commit"}');
-      this.send('{"type":"response.create"}');
-    };
-    // RTP and the data channel are separate. Let the queued Web Audio input
-    // finish before submitting the control messages for that turn.
-    if (this.#lastInput) this.#lastInput.addEventListener('ended', commit, {once: true});
-    else commit();
-  }
-
   close(notify = true): void {
     if (this.#closed) return;
     this.#closed = true;
     this.#channel?.close();
     this.peer.close();
-    this.#input?.stream.getAudioTracks().forEach(track => track.stop());
     this.#output?.disconnect();
     this.#processor?.disconnect();
     void this.#context?.close().catch(() => undefined);
@@ -303,10 +230,4 @@ function toPCM16(samples: Float32Array, inputRate: number): string {
     view.setInt16(i * 2, value * (value < 0 ? 32768 : 32767), true);
   }
   return btoa(String.fromCharCode(...bytes));
-}
-
-function matchesModel(expected: string, actual: unknown): boolean {
-  if (actual === expected) return true;
-  return typeof actual === 'string' && actual.startsWith(expected + '-') &&
-    /^\d{4}-\d{2}-\d{2}$/.test(actual.slice(expected.length + 1));
 }

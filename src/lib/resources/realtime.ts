@@ -101,6 +101,7 @@ export class RealtimeSession {
   #socket?: WebSocket;
   #webrtc?: OpenAIWebRTC;
   #provider: RealtimeProvider;
+  #manualTurns: boolean;
   #sessionId: string;
   #attemptId: string;
   #expiresAt: string;
@@ -113,8 +114,9 @@ export class RealtimeSession {
   #reportTimer: ReturnType<typeof setInterval> | undefined;
   #sequence = 1;
 
-  private constructor(plan: RealtimePlan, endpoint: URL, reportLifecycle: boolean) {
+  private constructor(plan: RealtimePlan, endpoint: URL, reportLifecycle: boolean, manualTurns: boolean) {
     this.#provider = plan.route.provider;
+    this.#manualTurns = manualTurns;
     this.inputSampleRate = routes[this.#provider].rate;
     this.#sessionId = plan.session_id;
     this.#attemptId = plan.attempt_id;
@@ -132,7 +134,7 @@ export class RealtimeSession {
     const token = managed ? plan.route.credential?.value : options.providerToken;
     const {provider, model, endpoint} = plan.route;
     validateProviderToken(provider, token);
-    const session = new RealtimeSession(plan, telemetry, options.reportLifecycle === true);
+    const session = new RealtimeSession(plan, telemetry, options.reportLifecycle === true, options.manualTurns === true);
     const started = performance.now();
     if (provider === 'openai') {
       session.#webrtc = await OpenAIWebRTC.open(endpoint, token, model, JSON.stringify(sessionUpdate(plan, options)),
@@ -227,7 +229,15 @@ export class RealtimeSession {
     if (!pcm.byteLength || pcm.byteLength % 2) {
       throw new TypeError(`Expected nonempty mono PCM16 at ${this.inputSampleRate} Hz.`);
     }
-    if (this.#webrtc) { this.#webrtc.sendAudio(pcm); return; }
+    if (this.#webrtc) {
+      // Keep each message inside the peer's data-channel message size and
+      // on the same ordered channel as commit() and response.create.
+      for (let offset = 0; offset < pcm.length; offset += 8192) {
+        const audio = btoa(String.fromCharCode(...pcm.subarray(offset, offset + 8192)));
+        this.#send({type: 'input_audio_buffer.append', audio});
+      }
+      return;
+    }
     let binary = '';
     for (let offset = 0; offset < pcm.length; offset += 8192) {
       binary += String.fromCharCode(...pcm.subarray(offset, offset + 8192));
@@ -239,13 +249,9 @@ export class RealtimeSession {
 
   /** Signal the end of an input turn. With xAI VAD, speech can also end a turn. */
   commit(): void {
-    if (this.#webrtc) {
-      this.#webrtc.commitAudio();
-      return;
-    }
-    if (this.#provider === 'xai') {
+    if (this.#provider !== 'google') {
       this.#send({type: 'input_audio_buffer.commit'});
-      this.#send({type: 'response.create'});
+      if (this.#provider === 'openai' || this.#manualTurns) this.#send({type: 'response.create'});
       return;
     }
     this.#send({realtimeInput: {audioStreamEnd: true}});
@@ -384,7 +390,7 @@ export class Realtime {
 
 function validateProviderToken(provider: RealtimeProvider, token: string | undefined): asserts token is string {
   const pattern = provider === 'google' ? /^auth_tokens\/[^\s/?#]+$/ :
-    provider === 'openai' ? /^ek_[a-zA-Z0-9_-]+$/ : /^(?!sk[_-]|ek_|Bearer\.)[a-zA-Z0-9._~-]+$/;
+    provider === 'openai' ? /^ek_[a-zA-Z0-9_-]+$/ : /^(?!sk[_-]|ek_|gwt1\.|Bearer\.)[a-zA-Z0-9._~-]+$/;
   if (typeof token !== 'string' || !pattern.test(token)) {
     throw new TypeError(provider === 'google' ? 'Expected a Gemini Live ephemeral token.' : 'Expected a provider ephemeral token.');
   }

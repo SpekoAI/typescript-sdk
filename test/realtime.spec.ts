@@ -217,7 +217,7 @@ it('keeps the customer token out of Cell admission and supports xAI audio and to
   session.sendToolResult('tool', {ok: true});
   expect(socket?.sent.map(frame => (frame as {type: string}).type)).toEqual([
     'session.update', 'input_audio_buffer.append', 'input_audio_buffer.commit',
-    'response.create', 'conversation.item.create', 'response.create',
+    'conversation.item.create', 'response.create',
   ]);
   await session.close();
 });
@@ -230,13 +230,15 @@ it('refuses a managed xAI plan and a substituted provider endpoint before dialin
   await expect(RealtimeSession.open({
     ...plan(), route: {...xaiRoute, endpoint: 'wss://outside.test/v1/realtime'},
   }, 'https://cell.test', {providerToken: 'customer-token'})).rejects.toThrow('usable');
-  await expect(RealtimeSession.open({...plan(), route: xaiRoute}, 'https://cell.test', {
-    providerToken: 'sk_speko_test',
-  })).rejects.toThrow('ephemeral');
+  for (const providerToken of ['sk_speko_test', 'gwt1.cell-event-token']) {
+    await expect(RealtimeSession.open({...plan(), route: xaiRoute}, 'https://cell.test', {
+      providerToken,
+    })).rejects.toThrow('ephemeral');
+  }
   expect(Socket.instances).toHaveLength(0);
 });
 
-it.each(['gpt-realtime-2025-08-28', 'other-model'])(
+it.each(['gpt-realtime', 'gpt-realtime-2025-08-28'])(
   'checks OpenAI signaling and the provider session model %s', async reportedModel => {
   const sent: unknown[] = [];
   const channel = new EventTarget() as EventTarget & {
@@ -251,26 +253,19 @@ it.each(['gpt-realtime-2025-08-28', 'other-model'])(
     }
   };
   channel.close = vi.fn();
-  const track = {kind: 'audio', stop: vi.fn()};
-  const stream = {getAudioTracks: () => [track]};
-  const source = Object.assign(new EventTarget(), {connect: vi.fn(), start: vi.fn(), disconnect: vi.fn()});
-  const audio = new Float32Array(1);
+  const addTransceiver = vi.fn();
   const close = vi.fn();
   const postSDP = vi.fn(async (_url: string, _init?: RequestInit) => new Response('answer', {status: 201}));
   const setRemoteDescription = vi.fn(async (_answer: object) => { channel.dispatchEvent(new Event('open')); });
   vi.stubGlobal('fetch', postSDP);
   vi.stubGlobal('MediaStream', class {});
   vi.stubGlobal('AudioContext', class {
-    currentTime = 1;
-    createBuffer() { return {getChannelData: () => audio, duration: 1 / 24000}; }
-    createBufferSource() { return source; }
-    createMediaStreamDestination() { return {stream}; }
     resume = async () => {};
     close = async () => {};
   });
   vi.stubGlobal('RTCPeerConnection', class extends EventTarget {
     localDescription?: {sdp: string};
-    addTrack = vi.fn();
+    addTransceiver = addTransceiver;
     close = close;
     createDataChannel() { return channel; }
     async createOffer() { return {sdp: 'offer'}; }
@@ -281,23 +276,26 @@ it.each(['gpt-realtime-2025-08-28', 'other-model'])(
     provider: 'openai', adapter: 'openai.realtime.v1', transport: 'webrtc',
     endpoint: 'https://api.openai.com/v1/realtime/calls', model: 'gpt-realtime',
   }}, 'https://cell.test', {providerToken: 'ek_customer'});
-  if (reportedModel === 'other-model') {
+  if (reportedModel !== 'gpt-realtime') {
     await expect(opening).rejects.toThrow('differs from the Cell plan');
-    expect(track.stop).toHaveBeenCalledOnce();
+    expect(channel.close).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
     return;
   }
   const session = await opening;
   expect(session.inputSampleRate).toBe(24000);
+  expect(addTransceiver).toHaveBeenCalledWith('audio', {direction: 'recvonly'});
   session.sendAudio(new Uint8Array([0, 64]));
+  session.sendAudio(new Uint8Array([1, 2]));
   session.commit();
-  expect(audio[0]).toBe(0.5);
-  expect(sent).toHaveLength(1);
-  source.dispatchEvent(new Event('ended'));
+  session.sendAudio(new Uint8Array([3, 4]));
   session.sendToolResult('lookup', {ok: true});
   expect(sent).toEqual([
     expect.objectContaining({type: 'session.update'}),
+    {type: 'input_audio_buffer.append', audio: 'AEA='},
+    {type: 'input_audio_buffer.append', audio: 'AQI='},
     {type: 'input_audio_buffer.commit'}, {type: 'response.create'},
+    {type: 'input_audio_buffer.append', audio: 'AwQ='},
     {type: 'conversation.item.create', item: {type: 'function_call_output', call_id: 'lookup', output: '{"ok":true}'}},
     {type: 'response.create'},
   ]);
@@ -307,7 +305,7 @@ it.each(['gpt-realtime-2025-08-28', 'other-model'])(
     headers: {Authorization: 'Bearer ek_customer', 'Content-Type': 'application/sdp'},
   }));
   await session.close();
-  expect(track.stop).toHaveBeenCalledOnce();
+  expect(channel.close).toHaveBeenCalledOnce();
   expect(close).toHaveBeenCalledOnce();
 });
 

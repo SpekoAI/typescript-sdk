@@ -44,10 +44,11 @@ sends it only to the selected provider. The default provider is `google`.
 | --- | --- | --- | --- |
 | `google` | Gemini Live WebSocket | 16 kHz mono | `commit()` ends the input stream |
 | `xai` | xAI Realtime WebSocket | 24 kHz mono | Server VAD by default. Set `manualTurns: true` to control turns with `commit()` |
-| `openai` | OpenAI Realtime WebRTC | 24 kHz mono | `commit()` submits the turn after queued input audio |
+| `openai` | OpenAI Realtime WebRTC | 24 kHz mono | `commit()` follows PCM input on the ordered WebRTC data channel |
 
 `openai` requires browser WebRTC and Web Audio. Mint its ephemeral client
-secret with the same model configured as the cell plan. PCM output from its
+secret with the same exact model ID configured as the cell plan. Use the
+versioned ID if OpenAI reports a concrete snapshot for an alias. PCM output from its
 remote track arrives through `onEvent` as base64 `response.output_audio.delta`
 frames. `onEvent` also receives `close` when either transport disconnects.
 Use `sendToolResult` for provider tool calls and `close` when finished.
