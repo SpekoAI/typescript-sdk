@@ -135,7 +135,7 @@ export class RealtimeSession {
     const session = new RealtimeSession(plan, telemetry, options.reportLifecycle === true);
     const started = performance.now();
     if (provider === 'openai') {
-      session.#webrtc = await OpenAIWebRTC.open(endpoint, token, model, JSON.stringify(sessionUpdate(plan, options)),
+      session.#webrtc = await OpenAIWebRTC.open(endpoint, token, model, Date.parse(plan.expires_at), JSON.stringify(sessionUpdate(plan, options)),
         frame => options.onEvent?.(frame), () => {
           void session.#finish();
           options.onEvent?.({type: 'close', reason: 'webrtc_disconnected'});
@@ -388,7 +388,7 @@ export class Realtime {
 
 function validateProviderToken(provider: RealtimeProvider, token: string | undefined): asserts token is string {
   const pattern = provider === 'google' ? /^auth_tokens\/[^\s/?#]+$/ :
-    provider === 'openai' ? /^ek_[a-zA-Z0-9_-]+$/ : /^(?!sk[_-]|ek_|gwt1\.|Bearer\.|AIza[A-Za-z0-9_-]{35}$)[a-zA-Z0-9._~-]+$/;
+    provider === 'openai' ? /^ek_[a-zA-Z0-9_-]+$/ : /^(?!sk[_-]|ek_|gwt1\.|Bearer\.|AIza[A-Za-z0-9_-]{35}$|eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$)[a-zA-Z0-9._~-]+$/;
   if (typeof token !== 'string' || !pattern.test(token)) {
     throw new TypeError(provider === 'google' ? 'Expected a Gemini Live ephemeral token.' : 'Expected a provider ephemeral token.');
   }

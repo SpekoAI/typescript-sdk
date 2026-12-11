@@ -47,6 +47,7 @@ class Socket extends EventTarget {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   Socket.instances = [];
   Socket.closesDuringSetup = false;
   vi.useRealTimers();
@@ -230,7 +231,7 @@ it('refuses a managed xAI plan and a substituted provider endpoint before dialin
   await expect(RealtimeSession.open({
     ...plan(), route: {...xaiRoute, endpoint: 'wss://outside.test/v1/realtime'},
   }, 'https://cell.test', {providerToken: 'customer-token'})).rejects.toThrow('usable');
-  for (const providerToken of ['sk_speko_test', 'gwt1.cell-event-token', 'AIza' + 'x'.repeat(35)]) {
+  for (const providerToken of ['sk_speko_test', 'gwt1.cell-event-token', 'eyJheader.payload.signature', 'AIza' + 'x'.repeat(35)]) {
     await expect(RealtimeSession.open({...plan(), route: xaiRoute}, 'https://cell.test', {
       providerToken,
     })).rejects.toThrow('ephemeral');
@@ -238,7 +239,7 @@ it('refuses a managed xAI plan and a substituted provider endpoint before dialin
   expect(Socket.instances).toHaveLength(0);
 });
 
-it.each(['gpt-realtime', 'gpt-realtime-2025-08-28'])(
+it.each(['gpt-realtime', 'gpt-realtime-2025-08-28', 'expired plan'])(
   'checks OpenAI signaling and the provider session model %s', async reportedModel => {
   const sent: unknown[] = [];
   const channel = new EventTarget() as EventTarget & {
@@ -268,16 +269,27 @@ it.each(['gpt-realtime', 'gpt-realtime-2025-08-28'])(
     addTransceiver = addTransceiver;
     close = close;
     createDataChannel() { return channel; }
-    async createOffer() { return {sdp: 'offer'}; }
+    async createOffer() {
+      if (reportedModel === 'expired plan') {
+        vi.spyOn(Date, 'now').mockReturnValue(Date.parse(openAIPlan.expires_at) + 1);
+      }
+      return {sdp: 'offer'};
+    }
     async setLocalDescription(offer: {sdp: string}) { this.localDescription = offer; }
     setRemoteDescription = setRemoteDescription;
   });
-  const opening = RealtimeSession.open({...plan(), route: {
+  const openAIPlan: RealtimePlan = {...plan(), route: {
     provider: 'openai', adapter: 'openai.realtime.v1', transport: 'webrtc',
     endpoint: 'https://api.openai.com/v1/realtime/calls', model: 'gpt-realtime',
-  }}, 'https://cell.test', {providerToken: 'ek_customer'});
+  }};
+  const opening = RealtimeSession.open(openAIPlan, 'https://cell.test', {providerToken: 'ek_customer'});
   if (reportedModel !== 'gpt-realtime') {
-    await expect(opening).rejects.toThrow('differs from the Cell plan');
+    if (reportedModel === 'expired plan') {
+      await expect(opening).rejects.toThrow('expired');
+      expect(postSDP).not.toHaveBeenCalled();
+    } else {
+      await expect(opening).rejects.toThrow('differs from the Cell plan');
+    }
     expect(channel.close).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
     return;

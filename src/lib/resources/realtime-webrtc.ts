@@ -91,7 +91,7 @@ export class OpenAIWebRTC {
   }
 
   static async open(
-    endpoint: string, token: string, model: string, setup: string,
+    endpoint: string, token: string, model: string, expiresAt: number, setup: string,
     onEvent: (frame: RealtimeFrame) => void, onClose: () => void,
   ): Promise<OpenAIWebRTC> {
     const {RTCPeerConnection, AudioContext, MediaStream} = this.requireSupport();
@@ -169,7 +169,7 @@ export class OpenAIWebRTC {
         connection.#output.connect(processor);
         processor.connect(context.destination);
       });
-      await Promise.all([accepted, exchangeSDP(peer, endpoint, token, abort.signal)]);
+      await Promise.all([accepted, exchangeSDP(peer, endpoint, token, expiresAt, abort.signal)]);
       connection.assertOpen();
       void context.resume().catch(() => undefined);
       return connection;
@@ -203,11 +203,12 @@ export class OpenAIWebRTC {
   }
 }
 
-async function exchangeSDP(peer: BrowserPeerConnection, endpoint: string, token: string, signal: AbortSignal): Promise<void> {
+async function exchangeSDP(peer: BrowserPeerConnection, endpoint: string, token: string, expiresAt: number, signal: AbortSignal): Promise<void> {
   await peer.setLocalDescription(await peer.createOffer());
   const offer = peer.localDescription?.sdp;
   if (!offer) throw new Error('OpenAI Realtime offer has no SDP.');
   signal.throwIfAborted();
+  if (Date.now() >= expiresAt) throw new Error('The BYOK realtime plan expired during WebRTC setup.');
   const response = await fetch(endpoint, {
     method: 'POST', redirect: 'error', signal,
     headers: {Authorization: `Bearer ${token}`, 'Content-Type': 'application/sdp'},
