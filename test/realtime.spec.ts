@@ -24,13 +24,16 @@ class Socket extends EventTarget {
   readonly readyState = Socket.OPEN;
   binaryType = '';
 
-  constructor(readonly url: URL) {
+  constructor(readonly url: URL, readonly protocols?: string[]) {
     super();
     Socket.instances.push(this);
     queueMicrotask(() => {
       this.dispatchEvent(new Event('open'));
       if (Socket.closesDuringSetup) this.close();
-      else this.accept({setupComplete: {}});
+      else if (url.hostname === 'api.x.ai') {
+        this.accept({type: 'session.created'});
+        this.accept({type: 'session.updated'});
+      } else this.accept({setupComplete: {}});
     });
   }
 
@@ -44,6 +47,7 @@ class Socket extends EventTarget {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   Socket.instances = [];
   Socket.closesDuringSetup = false;
   vi.useRealTimers();
@@ -180,4 +184,150 @@ it('opens browser BYOK without telemetry or a UUID API', async () => {
   const session = await RealtimeSession.open(plan(), 'https://cell.test', {providerToken: 'auth_tokens/test'});
   await session.close();
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+const xaiRoute = {
+  provider: 'xai', adapter: 'xai.realtime.v1', transport: 'websocket',
+  endpoint: 'wss://api.x.ai/v1/realtime', model: 'grok-voice-3.0',
+} as const;
+
+it('keeps the customer token out of Cell admission and supports xAI audio and tools', async () => {
+  vi.stubGlobal('WebSocket', Socket);
+  const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => url.endsWith('/session-plans')
+    ? Response.json({...plan(), route: xaiRoute})
+    : new Response(null, {status: 204}));
+  vi.stubGlobal('fetch', fetchMock);
+  const sdk = new Speko({apiKey: 'sk_speko_test', baseUrl: 'https://cell.test'});
+  const token = 'xai-realtime-client-secret-test';
+  const session = await sdk.realtime.connect({provider: 'xai', model: xaiRoute.model, providerToken: token});
+  const [socket] = Socket.instances;
+  expect(socket?.url.href).toBe(xaiRoute.endpoint + '?model=grok-voice-3.0');
+  expect(socket?.protocols).toEqual([`xai-client-secret.${token}`]);
+  const body = String(fetchMock.mock.calls[0]?.[1]?.body);
+  expect(body).not.toContain(token);
+  expect(JSON.parse(body)).toMatchObject({
+    runtime: {adapters: ['xai.realtime.v1']}, request: {provider: 'xai', model: xaiRoute.model},
+    media: {sample_rate_hz: 24000}, execution: {credential_source: 'byok'},
+  });
+  expect(session.inputSampleRate).toBe(24000);
+  expect(socket?.sent[0]).toMatchObject({session: {
+    turn_detection: {type: 'server_vad'}, audio: {input: {transcription: {model: 'grok-transcribe'}}},
+  }});
+  session.sendAudio(new Uint8Array([1, 2]));
+  session.commit();
+  session.sendToolResult('tool', {ok: true});
+  expect(socket?.sent.map(frame => (frame as {type: string}).type)).toEqual([
+    'session.update', 'input_audio_buffer.append', 'input_audio_buffer.commit',
+    'response.create', 'conversation.item.create', 'response.create',
+  ]);
+  await session.close();
+});
+
+it('refuses a managed xAI plan and a substituted provider endpoint before dialing', async () => {
+  vi.stubGlobal('WebSocket', Socket);
+  await expect(RealtimeSession.open({
+    ...plan(), route: xaiRoute, execution: {...plan().execution, credential_source: 'managed'},
+  }, 'https://cell.test')).rejects.toThrow('Managed direct realtime');
+  await expect(RealtimeSession.open({
+    ...plan(), route: {...xaiRoute, endpoint: 'wss://outside.test/v1/realtime'},
+  }, 'https://cell.test', {providerToken: 'customer-token'})).rejects.toThrow('usable');
+  for (const providerToken of ['sk_speko_test', 'gwt1.cell-event-token', 'eyJheader.payload.signature', 'eyJheader..iv.ciphertext.tag', 'AIza' + 'x'.repeat(35)]) {
+    await expect(RealtimeSession.open({...plan(), route: xaiRoute}, 'https://cell.test', {
+      providerToken,
+    })).rejects.toThrow('ephemeral');
+  }
+  expect(Socket.instances).toHaveLength(0);
+});
+
+it.each(['gpt-realtime', 'gpt-realtime-2025-08-28', 'expired plan'])(
+  'checks OpenAI signaling and the provider session model %s', async reportedModel => {
+  const sent: unknown[] = [];
+  const channel = new EventTarget() as EventTarget & {
+    readyState: string; send: (payload: string) => void; close: () => void;
+  };
+  channel.readyState = 'open';
+  channel.send = payload => {
+    const frame = JSON.parse(payload);
+    sent.push(frame);
+    if (frame.type === 'session.update') {
+      channel.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({type: 'session.updated', session: {model: reportedModel}})}));
+    }
+  };
+  channel.close = vi.fn();
+  const addTransceiver = vi.fn();
+  const resume = vi.fn(async () => {});
+  const close = vi.fn();
+  const postSDP = vi.fn(async (_url: string, _init?: RequestInit) => new Response('answer', {status: 201}));
+  const setRemoteDescription = vi.fn(async (_answer: object) => { channel.dispatchEvent(new Event('open')); });
+  vi.stubGlobal('fetch', postSDP);
+  vi.stubGlobal('MediaStream', class {});
+  vi.stubGlobal('AudioContext', class {
+    resume = resume;
+    close = async () => {};
+  });
+  vi.stubGlobal('RTCPeerConnection', class extends EventTarget {
+    localDescription?: {sdp: string};
+    addTransceiver = addTransceiver;
+    close = close;
+    createDataChannel() { return channel; }
+    async createOffer() {
+      if (reportedModel === 'expired plan') {
+        vi.spyOn(Date, 'now').mockReturnValue(Date.parse(openAIPlan.expires_at) + 1);
+      }
+      return {sdp: 'offer'};
+    }
+    async setLocalDescription(offer: {sdp: string}) { this.localDescription = offer; }
+    setRemoteDescription = setRemoteDescription;
+  });
+  const openAIPlan: RealtimePlan = {...plan(), route: {
+    provider: 'openai', adapter: 'openai.realtime.v1', transport: 'webrtc',
+    endpoint: 'https://api.openai.com/v1/realtime/calls', model: 'gpt-realtime',
+  }};
+  const opening = RealtimeSession.open(openAIPlan, 'https://cell.test', {providerToken: 'ek_customer'});
+  if (reportedModel !== 'gpt-realtime') {
+    if (reportedModel === 'expired plan') {
+      await expect(opening).rejects.toThrow('expired');
+      expect(postSDP).not.toHaveBeenCalled();
+    } else {
+      await expect(opening).rejects.toThrow('differs from the Cell plan');
+    }
+    expect(channel.close).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    return;
+  }
+  const session = await opening;
+  expect(session.inputSampleRate).toBe(24000);
+  expect(addTransceiver).toHaveBeenCalledWith('audio', {direction: 'recvonly'});
+  session.sendAudio(new Uint8Array([0, 64]));
+  session.sendAudio(new Uint8Array([1, 2]));
+  session.commit();
+  session.sendAudio(new Uint8Array([3, 4]));
+  expect(resume).toHaveBeenCalledTimes(4);
+  session.sendToolResult('lookup', {ok: true});
+  expect(sent).toEqual([
+    expect.objectContaining({type: 'session.update'}),
+    {type: 'input_audio_buffer.append', audio: 'AEA='},
+    {type: 'input_audio_buffer.append', audio: 'AQI='},
+    {type: 'input_audio_buffer.commit'}, {type: 'response.create'},
+    {type: 'input_audio_buffer.append', audio: 'AwQ='},
+    {type: 'conversation.item.create', item: {type: 'function_call_output', call_id: 'lookup', output: '{"ok":true}'}},
+    {type: 'response.create'},
+  ]);
+  expect(setRemoteDescription).toHaveBeenCalledWith({type: 'answer', sdp: 'answer'});
+  expect(postSDP).toHaveBeenCalledExactlyOnceWith('https://api.openai.com/v1/realtime/calls', expect.objectContaining({
+    method: 'POST', redirect: 'error', body: 'offer',
+    headers: {Authorization: 'Bearer ek_customer', 'Content-Type': 'application/sdp'},
+  }));
+  await session.close();
+  expect(channel.close).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it('accepts a concrete Gemini model chosen by the Cell for auto', async () => {
+  vi.stubGlobal('WebSocket', Socket);
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/session-plans')
+    ? Response.json(plan()) : new Response(null, {status: 204})));
+  const sdk = new Speko({apiKey: 'sk_speko_test', baseUrl: 'https://cell.test'});
+  const session = await sdk.realtime.connect({model: 'models/auto', providerToken: 'auth_tokens/customer'});
+  await session.close();
 });

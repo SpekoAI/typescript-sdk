@@ -5,6 +5,7 @@ export {
   type RealtimeFrame,
   type RealtimeOptions,
   type RealtimePlan,
+  type RealtimeProvider,
 } from './lib/resources/realtime.js';
 export {
   SpekoApiError,
