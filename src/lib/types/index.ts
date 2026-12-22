@@ -1233,6 +1233,17 @@ export interface AgentLlmOptions {
    * supports; a model with no dial ignores it.
    */
   reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+  /**
+   * GPT-Live agents only: the OpenAI model that reasons and runs tools behind
+   * the voice. An OpenAI LLM id, or `gpt-6.3-astra`. Absent runs
+   * `gpt-5.6-luna`. Used on web and phone calls; other models ignore it.
+   */
+  backendModel?: string;
+  /**
+   * GPT-Live agents only: also hand that backend the audio of the caller's
+   * latest turn. Needs a backend that takes audio (`gpt-6.3-astra`).
+   */
+  backendInputAudio?: boolean;
 }
 
 export interface AgentStackPreferences {

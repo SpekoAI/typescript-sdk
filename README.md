@@ -19,24 +19,7 @@ npm install @spekoai/sdk
 pnpm add @spekoai/sdk
 ```
 
-## Hosted Router for new workspaces
-
-For a workspace on [platform.speko.com](https://platform.speko.com/agents/keys), set `SPEKO_API_KEY` on your server. Check the key without generating audio.
-
-```ts
-const response = await fetch('https://router.speko.com/v1/models?kind=tts&language=en', {
-  headers: { Authorization: `Bearer ${process.env.SPEKO_API_KEY}` },
-  redirect: 'error',
-});
-if (!response.ok) throw new Error(`Router discovery failed (${response.status})`);
-console.log((await response.json()).models.length);
-```
-
-Send speech requests to `POST https://router.speko.com/v1/tts/speech` with `speko:execute`. Speech generation consumes credits. Keep the SDK's platform base URL separate from the Router.
-
-## Legacy SDK quickstart
-
-For workspaces still on the legacy platform, keep your current endpoints, including `https://router.speko.dev` for hosted inference. The SDK methods below use the legacy API routes.
+## Quickstart
 
 ```ts
 import { Speko } from '@spekoai/sdk';
