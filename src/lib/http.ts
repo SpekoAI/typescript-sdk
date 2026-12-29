@@ -180,6 +180,7 @@ export class HttpClient {
     const url = `${this.baseUrl}${path}`;
     const { signal, arm, disarm, cleanup } = this.buildSignal(externalSignal, timeoutMs);
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let finished = false;
 
     try {
       const response = await fetch(url, {
@@ -216,11 +217,12 @@ export class HttpClient {
 
       buffer += decoder.decode();
       const events = drainSseEvents(buffer + '\n\n');
+      finished = true;
       for (const event of events.items) {
         yield event;
       }
     } finally {
-      reader?.releaseLock();
+      if (reader) releaseReader(reader, finished);
       cleanup();
     }
   }
@@ -306,6 +308,7 @@ export class HttpClient {
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let finished = false;
 
     try {
       while (true) {
@@ -323,11 +326,12 @@ export class HttpClient {
 
       buffer += decoder.decode();
       const events = drainSseEvents(buffer + '\n\n');
+      finished = true;
       for (const event of events.items) {
         yield event;
       }
     } finally {
-      reader.releaseLock();
+      releaseReader(reader, finished);
       cleanup();
     }
   }
@@ -337,6 +341,7 @@ export class HttpClient {
     { arm, disarm, cleanup }: RequestSignal,
   ): AsyncIterableIterator<Uint8Array> {
     const reader = body.getReader();
+    let finished = false;
     try {
       while (true) {
         arm();
@@ -345,8 +350,9 @@ export class HttpClient {
         if (done) break;
         yield value;
       }
+      finished = true;
     } finally {
-      reader.releaseLock();
+      releaseReader(reader, finished);
       cleanup();
     }
   }
@@ -425,6 +431,18 @@ export class HttpClient {
 
     throw new SpekoApiError(message, response.status, code);
   }
+}
+
+/**
+ * Release a streaming reader. When the body was not read to the end (the
+ * consumer broke out, returned or threw, or the read failed), cancel it so
+ * the HTTP request closes and the server stops sending. The cancel is not
+ * awaited, so a consumer that stops is never held up by it, and its outcome
+ * is ignored, so it never replaces the error that ended the stream.
+ */
+function releaseReader(reader: ReadableStreamDefaultReader<Uint8Array>, finished: boolean): void {
+  if (!finished) reader.cancel().catch(() => {});
+  reader.releaseLock();
 }
 
 function drainSseEvents(buffer: string): {
