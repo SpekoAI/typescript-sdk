@@ -64,6 +64,13 @@ export class Synthesize {
     if (options.speed !== undefined) body['speed'] = options.speed;
     if (options.instructions !== undefined) body['instructions'] = options.instructions;
     if (options.spokenForm !== undefined) body['spokenForm'] = options.spokenForm;
+    if (options.pronunciations !== undefined) body['pronunciations'] = options.pronunciations;
+    if (options.useSavedPronunciations !== undefined) {
+      body['useSavedPronunciations'] = options.useSavedPronunciations;
+    }
+    if (options.speakBracketedText !== undefined) {
+      body['speakBracketedText'] = options.speakBracketedText;
+    }
     if (options.constraints !== undefined) body['constraints'] = options.constraints;
 
     const { chunks, headers: responseHeaders } = await this.http.requestBinaryStream(

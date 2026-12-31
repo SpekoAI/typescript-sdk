@@ -212,6 +212,12 @@ export type TranscribeStreamEvent =
 
 // --- Synthesize -------------------------------------------------------------
 
+/** One word and how the voice says it, spelled with ordinary letters. */
+export interface Pronunciation {
+  word: string;
+  sayAs: string;
+}
+
 export interface SynthesizeOptions extends RoutingIntent {
   /**
    * Optional voice/session identifier forwarded as `x-session-id` for usage
@@ -245,6 +251,18 @@ export interface SynthesizeOptions extends RoutingIntent {
    * off and get literal text.
    */
   spokenForm?: boolean;
+  /** How to say words the voice gets wrong, for this request only. At most 500. */
+  pronunciations?: readonly Pronunciation[];
+  /**
+   * Also apply the workspace's saved pronunciations (`GET /v1/pronunciations`).
+   * An entry in `pronunciations` wins for its word. Off by default.
+   */
+  useSavedPronunciations?: boolean;
+  /**
+   * Speak text in [square brackets] without its brackets. By default it is read
+   * as a stage direction and not spoken.
+   */
+  speakBracketedText?: boolean;
   constraints?: PipelineConstraints;
 }
 

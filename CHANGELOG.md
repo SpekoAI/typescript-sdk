@@ -1,3 +1,9 @@
+## Unreleased
+
+### Features
+
+- `synthesize()` and `synthesizeStream()` take `pronunciations`, `useSavedPronunciations` and `speakBracketedText`. `Pronunciation` is exported.
+
 ## 0.5.9
 
 ### Features

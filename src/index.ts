@@ -111,6 +111,7 @@ export type {
   PhoneNumberSource,
   PhoneNumberUpdateParams,
   PipelineConstraints,
+  Pronunciation,
   RealtimeConnectParams,
   RealtimeEventHandler,
   RealtimeFrame,
